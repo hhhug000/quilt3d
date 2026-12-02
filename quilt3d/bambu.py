@@ -17,6 +17,7 @@ import socket
 import ssl
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable
 
@@ -218,16 +219,46 @@ class _ImplicitFTPS(ftplib.FTP_TLS):
                 if callback:
                     callback(buf)
         finally:
-            # Newer printers (P2S, H2) need a clean TLS shutdown or they reject the
-            # upload with "426 Failure reading network stream"; some older firmware
-            # stalls on it instead, hence the timeout.
-            try:
-                conn.settimeout(10)
-                conn.unwrap()
-            except (OSError, ValueError):
-                pass
-            conn.close()
+            _finish(conn)
         return self.voidresp()
+
+    def retrbinary(self, cmd, callback, blocksize=65536, rest=None):
+        self.voidcmd("TYPE I")
+        conn = self.transfercmd(cmd, rest)
+        try:
+            while data := conn.recv(blocksize):
+                callback(data)
+        finally:
+            _finish(conn)
+        return self.voidresp()
+
+
+def _finish(conn):
+    """Close a data connection with a clean TLS shutdown. Newer printers (P2S, H2)
+    reject transfers with "426 Failure reading network stream" without it; some
+    older firmware stalls on it instead, hence the timeout."""
+    try:
+        conn.settimeout(10)
+        conn.unwrap()
+    except (OSError, ValueError):
+        pass
+    finally:
+        conn.close()
+
+
+@contextmanager
+def _ftp(ip: str, access_code: str, timeout: float = 30):
+    ftp = _ImplicitFTPS(context=_insecure_ctx(), timeout=timeout)
+    ftp.connect(ip, FTP_PORT)
+    try:
+        ftp.login(USERNAME, access_code)
+        ftp.prot_p()
+        yield ftp
+    finally:
+        try:
+            ftp.quit()
+        except (OSError, ftplib.Error, EOFError):
+            ftp.close()
 
 
 def upload_file(ip: str, access_code: str, local: Path, remote_name: str,
@@ -241,18 +272,50 @@ def upload_file(ip: str, access_code: str, local: Path, remote_name: str,
         if progress:
             progress(sent / total)
 
-    ftp = _ImplicitFTPS(context=_insecure_ctx(), timeout=30)
-    try:
-        ftp.connect(ip, FTP_PORT)
-        ftp.login(USERNAME, access_code)
-        ftp.prot_p()
-        with open(local, "rb") as fp:
-            ftp.storbinary(f"STOR {remote_name}", fp, callback=cb)
-    finally:
+    with _ftp(ip, access_code) as ftp, open(local, "rb") as fp:
+        ftp.storbinary(f"STOR {remote_name}", fp, callback=cb)
+
+
+# Where Bambu Studio and friends leave job files, depending on model and firmware.
+_JOB_DIRS = ("/", "/cache", "/sdcard", "/model")
+MAX_PREVIEW_DOWNLOAD = 300 * 1024 * 1024
+
+
+def download_job_file(ip: str, access_code: str, task_name: str, gcode_file: str,
+                      dest: Path) -> str | None:
+    """Find the .3mf a printer is printing and download it. Used to get previews for
+    prints that weren't started by quilt3d. Returns the remote path, or None."""
+    wanted = {Path(gcode_file).name.lower()} if gcode_file.lower().endswith(".3mf") else set()
+    stem = task_name.lower()
+    with _ftp(ip, access_code) as ftp:
+        candidates = []
+        for d in _JOB_DIRS:
+            try:
+                names = ftp.nlst(d)
+            except ftplib.all_errors:
+                continue
+            for n in names:
+                base = n.rsplit("/", 1)[-1]
+                low = base.lower()
+                if not low.endswith(".3mf"):
+                    continue
+                path = n if n.startswith("/") else f"{d.rstrip('/')}/{base}"
+                if low in wanted:
+                    candidates.insert(0, path)
+                elif stem and low.startswith(stem):
+                    candidates.append(path)
+        if not candidates:
+            return None
+        path = candidates[0]
         try:
-            ftp.quit()
-        except (OSError, ftplib.Error, EOFError):
-            ftp.close()
+            ftp.voidcmd("TYPE I")
+            if (ftp.size(path) or 0) > MAX_PREVIEW_DOWNLOAD:
+                return None
+        except ftplib.all_errors:
+            pass
+        with open(dest, "wb") as fp:
+            ftp.retrbinary(f"RETR {path}", fp.write)
+        return path
 
 
 def probe(ip: str, timeout: float = 3.0) -> bool:
