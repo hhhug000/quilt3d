@@ -2,12 +2,14 @@ import hmac
 import json
 import logging
 import re
+import secrets
+import time
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
@@ -70,7 +72,7 @@ def api_state(request: Request):
     snap["is_admin"] = admin
     if not admin:
         for p in snap["printers"]:
-            p["hms"] = []  # public only sees the count
+            p["hms"] = []  # public gets the descriptions (p["issues"]) but not codes/links
     return snap
 
 
@@ -89,7 +91,10 @@ def api_upload(
     file: UploadFile = File(...),
     uploader: str = Form(""),
     target_printer: str = Form(""),
+    draft: str = Form(""),
 ):
+    """Add a sliced file. With draft=1 the jobs are held back (not queued, not shown)
+    until the uploader confirms the printer and filament via /api/jobs/{id}/ams."""
     name = Path(file.filename or "upload.gcode.3mf").name
     if not name.lower().endswith(".3mf"):
         raise HTTPException(400, "Upload a sliced .gcode.3mf file")
@@ -126,7 +131,7 @@ def api_upload(
             raise HTTPException(400, f"This file was sliced for {MODELS.get(bad[0].printer_model, bad[0].printer_model)},"
                                      f" but {p['name']} is {MODELS.get(p['model'], p['model'])}")
 
-    ids = []
+    ids, token = [], secrets.token_urlsafe(16)
     for pl in plates:
         jid = db.add_job(
             original_name=name if len(plates) == 1 else f"{name} (plate {pl.index})",
@@ -139,12 +144,101 @@ def api_upload(
             weight_g=pl.weight_g,
             filaments=json.dumps(pl.filaments),
             has_thumb=int(pl.thumbnail is not None),
+            edit_token=token,
+            status="draft" if draft else "queued",
         )
         if pl.thumbnail:
             (THUMB_DIR / f"{jid}.png").write_bytes(pl.thumbnail)
         ids.append(jid)
     manager.poke()
-    return {"ok": True, "job_ids": ids}
+    # The token lets whoever uploaded these jobs pick AMS slots for them or cancel them.
+    return {"ok": True, "job_ids": ids, "token": token,
+            "jobs": [manager.job_view(db.get_job(i)) for i in ids]}
+
+
+def _own_job(request: Request, jid: int, token: str, statuses=("queued", "draft")) -> dict:
+    job = db.get_job(jid)
+    if not job:
+        raise HTTPException(404, "No such job")
+    if not is_admin(request) and not (token and job["edit_token"]
+                                      and hmac.compare_digest(token, job["edit_token"])):
+        raise HTTPException(403, "Only the person who added this job (or an admin) can change it")
+    if job["status"] not in statuses:
+        raise HTTPException(409, "This job has already been sent to a printer"
+                            if job["status"] in ("uploading", "printing") else "This job can't be changed any more")
+    return job
+
+
+@app.post("/api/jobs/{jid}/ams")
+def api_set_ams(request: Request, jid: int, body: dict = Body(...)):
+    """Choose the printer and AMS slots for a queued job.
+    body: {token, printer_id, slots: {filament id: tray index | "auto" | "ext"} | null}"""
+    job = _own_job(request, jid, str(body.get("token") or ""))
+    pid = body.get("printer_id")
+    if pid in (None, ""):
+        db.update_job(jid, target_printer=None, ams_mapping=None, error="")
+        if body.get("submit"):
+            db.submit_draft(jid)
+        manager.poke()
+        return {"ok": True}
+    p = db.get_printer(int(pid))
+    if not p:
+        raise HTTPException(400, "Unknown printer")
+    if not compatible(job["printer_model"], p["model"]):
+        raise HTTPException(400, f"This file was sliced for {MODELS.get(job['printer_model'], job['printer_model'])}")
+    slots = body.get("slots") or None
+    if slots is not None:
+        if not isinstance(slots, dict):
+            raise HTTPException(400, "Bad slot choice")
+        ids = {str(f["id"]) for f in json.loads(job["filaments"] or "[]")}
+        clean = {}
+        for k, v in slots.items():
+            if str(k) not in ids:
+                continue
+            if v in ("auto", "ext") or (isinstance(v, int) and 0 <= v < 256):
+                clean[str(k)] = v
+            else:
+                raise HTTPException(400, "Bad slot choice")
+        slots = None if all(v == "auto" for v in clean.values()) else clean
+    db.update_job(jid, target_printer=p["id"], ams_mapping=json.dumps(slots) if slots else None, error="")
+    if body.get("submit"):
+        db.submit_draft(jid)
+    manager.poke()
+    return {"ok": True}
+
+
+@app.post("/api/jobs/{jid}/cancel")
+def api_cancel(request: Request, jid: int, body: dict = Body(default={})):
+    """Take a job out of the queue, or stop it if it's already being sent or printing."""
+    job = _own_job(request, jid, str(body.get("token") or ""), ("queued", "draft", "uploading", "printing"))
+    if job["status"] == "draft":
+        db.remove_job(job)  # never made it into the queue: no trace needed
+    elif job["status"] == "queued":
+        db.update_job(jid, status="cancelled", finished_at=time.time())
+    elif err := manager.cancel_job(job, "an admin" if is_admin(request) else (job["uploader"] or "the uploader")):
+        raise HTTPException(409, err)
+    manager.poke()
+    return {"ok": True}
+
+
+@app.get("/api/printers/{pid}/camera.mjpg")
+def camera_stream(pid: int):
+    cam = manager.camera(pid)
+    if not cam:
+        raise HTTPException(404, "No camera for this printer")
+
+    def frames():
+        last = 0.0
+        while True:
+            cam.want()
+            frame, t = cam.wait_frame(last, timeout=5)
+            if frame and t > last:
+                last = t
+                yield (b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                       + str(len(frame)).encode() + b"\r\n\r\n" + frame + b"\r\n")
+
+    return StreamingResponse(frames(), media_type="multipart/x-mixed-replace; boundary=frame",
+                             headers={"Cache-Control": "no-store"})
 
 
 @app.get("/thumbs/printer/{pid}.png")
@@ -199,21 +293,23 @@ def admin(request: Request):
     })
 
 
-def _printer_fields(name, ip, serial, access_code, model, use_ams):
+def _printer_fields(name, ip, serial, access_code, model, use_ams, camera):
     name, ip, serial, access_code = name.strip(), ip.strip(), serial.strip().upper(), access_code.strip()
     if not (name and ip and serial and access_code):
         raise ValueError("Name, IP, serial and access code are all required")
     if model and model not in MODELS:
         raise ValueError("Unknown model")
-    return dict(name=name, ip=ip, serial=serial, access_code=access_code, model=model, use_ams=int(bool(use_ams)))
+    return dict(name=name, ip=ip, serial=serial, access_code=access_code, model=model,
+                use_ams=int(bool(use_ams)), camera=int(bool(camera)))
 
 
 @app.post("/admin/printers")
 def add_printer(request: Request, name: str = Form(...), ip: str = Form(...), serial: str = Form(...),
-                access_code: str = Form(...), model: str = Form(""), use_ams: str = Form("")):
+                access_code: str = Form(...), model: str = Form(""), use_ams: str = Form(""),
+                camera: str = Form("")):
     require_admin(request)
     try:
-        f = _printer_fields(name, ip, serial, access_code, model, use_ams)
+        f = _printer_fields(name, ip, serial, access_code, model, use_ams, camera)
     except ValueError as e:
         flash(request, str(e), "error")
         return back()
@@ -231,13 +327,13 @@ def add_printer(request: Request, name: str = Form(...), ip: str = Form(...), se
 @app.post("/admin/printers/{pid}/edit")
 def edit_printer(request: Request, pid: int, name: str = Form(...), ip: str = Form(...),
                  serial: str = Form(...), access_code: str = Form(""), model: str = Form(""),
-                 use_ams: str = Form(""), enabled: str = Form("")):
+                 use_ams: str = Form(""), enabled: str = Form(""), camera: str = Form("")):
     require_admin(request)
     p = db.get_printer(pid)
     if not p:
         raise HTTPException(404)
     try:
-        f = _printer_fields(name, ip, serial, access_code or p["access_code"], model, use_ams)
+        f = _printer_fields(name, ip, serial, access_code or p["access_code"], model, use_ams, camera)
     except ValueError as e:
         flash(request, str(e), "error")
         return back()
@@ -253,6 +349,31 @@ def delete_printer(request: Request, pid: int):
     manager.disconnect(pid)
     db.delete_printer(pid)
     flash(request, "Printer removed.")
+    return back()
+
+
+@app.post("/api/jobs/{jid}/delete")
+def api_delete_job(request: Request, jid: int, body: dict = Body(default={})):
+    """Remove a finished/failed/cancelled job (and its file) from the history."""
+    job = _own_job(request, jid, str(body.get("token") or ""), ("done", "failed", "cancelled"))
+    db.remove_job(job)
+    return {"ok": True}
+
+
+@app.post("/api/printers/{pid}/dismiss")
+def api_dismiss(request: Request, pid: int, body: dict = Body(default={})):
+    if not is_admin(request):
+        raise HTTPException(403, "Only an admin can dismiss errors")
+    if err := manager.dismiss_error(pid, str(body.get("code") or "all")):
+        raise HTTPException(409, err)
+    return {"ok": True}
+
+
+@app.post("/admin/printers/{pid}/dismiss")
+def admin_dismiss(request: Request, pid: int, code: str = Form("all")):
+    require_admin(request)
+    if err := manager.dismiss_error(pid, code):
+        flash(request, err, "error")
     return back()
 
 
@@ -278,6 +399,22 @@ def printer_action(request: Request, pid: int, action: str):
         flash(request, str(e), "error")
     else:
         flash(request, f"Sent {action}.")
+    return back()
+
+
+@app.post("/admin/queue/clear")
+def clear_queue(request: Request):
+    require_admin(request)
+    n = db.clear_queue()
+    flash(request, f"Removed {n} job{'s' if n != 1 else ''} from the queue.")
+    return back()
+
+
+@app.post("/admin/history/clear")
+def clear_history(request: Request):
+    require_admin(request)
+    n = db.clear_history()
+    flash(request, f"Deleted {n} finished job{'s' if n != 1 else ''}.")
     return back()
 
 
@@ -307,10 +444,7 @@ def job_action(request: Request, jid: int, action: str, target_printer: str = Fo
         if job["status"] in ("uploading", "printing"):
             flash(request, "Can't delete a job that is printing.", "error")
             return back()
-        db.delete_job(jid)
-        (THUMB_DIR / f"{jid}.png").unlink(missing_ok=True)
-        if not db.one("SELECT 1 FROM jobs WHERE stored_name=?", (job["stored_name"],)):
-            (UPLOAD_DIR / job["stored_name"]).unlink(missing_ok=True)
+        db.remove_job(job)
     else:
         raise HTTPException(404)
     manager.poke()

@@ -7,7 +7,8 @@ import threading
 import time
 import zipfile
 
-from . import db
+from . import ams, errors, db
+from .camera import Camera, ffmpeg_available, kind_for
 from .bambu import BambuPrinter, download_job_file
 from .config import THUMB_DIR, UPLOAD_DIR
 from .threemf import MODELS
@@ -64,6 +65,7 @@ def hms_entries(entries: list, serial: str) -> list[dict]:
         out.append({
             "code": "_".join(full[i:i + 4] for i in range(0, 16, 4)),
             "severity": HMS_SEVERITY.get(code >> 16, "Unknown"),
+            "text": errors.describe_hms(full),
             "url": f"https://e.bambulab.com/index.php?e={full}&d={serial}&s=device_hms&lang=en",
         })
     return out
@@ -78,10 +80,16 @@ def compatible(job_model: str, printer_model: str) -> bool:
     return any(job_model in g and printer_model in g for g in _MODEL_GROUPS)
 
 
+class _Cancelled(Exception):
+    pass
+
+
 class Manager:
     def __init__(self):
         self.clients: dict[int, BambuPrinter] = {}
+        self.cameras: dict[int, Camera] = {}
         self.runtime: dict[int, dict] = {}
+        self.cancelled: set[int] = set()  # jobs cancelled while their file was being sent
         self.attempts: dict[int, int] = {}
         self._lock = threading.RLock()
         self._wake = threading.Event()
@@ -124,8 +132,25 @@ class Manager:
     def disconnect(self, pid: int):
         with self._lock:
             client = self.clients.pop(pid, None)
+            cam = self.cameras.pop(pid, None)
         if client:
             client.stop()
+        if cam:
+            cam.close()
+
+    def camera(self, pid: int) -> Camera | None:
+        """The printer's camera relay, if it has one we can show."""
+        p = db.get_printer(pid)
+        if not p or not p["enabled"] or not p["camera"]:
+            return None
+        kind = kind_for(p["model"])
+        if not kind:
+            return None
+        with self._lock:
+            cam = self.cameras.get(pid)
+            if not cam:
+                cam = self.cameras[pid] = Camera(p["ip"], p["access_code"], kind)
+            return cam
 
     def client(self, pid: int) -> BambuPrinter | None:
         with self._lock:
@@ -137,7 +162,8 @@ class Manager:
     # ---- dispatcher loop --------------------------------------------------
 
     def _loop(self):
-        last_pushall = time.time()
+        last_pushall = last_purge = time.time()
+        errors.maybe_refresh()
         while not self._stop.is_set():
             self._wake.wait(TICK_SECONDS)
             self._wake.clear()
@@ -152,6 +178,11 @@ class Manager:
                                 c.request_full_status()
                             except ConnectionError:
                                 pass
+                if time.time() - last_purge > 600:
+                    last_purge = time.time()
+                    errors.maybe_refresh()
+                    if n := db.purge_drafts(time.time() - 3600):
+                        log.info("removed %d unconfirmed upload(s)", n)
             except Exception:
                 log.exception("dispatcher tick failed")
 
@@ -177,10 +208,11 @@ class Manager:
 
         if (p["enabled"] and p["bed_clear"] and state in READY_STATES
                 and time.time() >= rt.get("cooldown_until", 0)):
-            job = self._next_job_for(p)
-            if job and self._claim(job["id"], pid):
+            found = self._next_job_for(p, client.snapshot())
+            if found and self._claim(found[0]["id"], pid):
+                job, plan = found
                 rt["dispatching"] = True
-                threading.Thread(target=self._dispatch, args=(p, job, client),
+                threading.Thread(target=self._dispatch, args=(p, job, plan, client),
                                  name=f"dispatch-{job['id']}", daemon=True).start()
 
     def _track(self, client: BambuPrinter, rt: dict, job: dict, state: str):
@@ -253,12 +285,27 @@ class Manager:
         finally:
             tmp.unlink(missing_ok=True)
 
-    def _next_job_for(self, p: dict) -> dict | None:
+    @staticmethod
+    def plan_for(p: dict, job: dict, state: dict) -> dict:
+        """How this job's filaments map onto this printer right now. Raises ams.PlanError."""
+        chosen = json.loads(job["ams_mapping"]) if job.get("ams_mapping") else None
+        if chosen and job["target_printer"] != p["id"]:
+            chosen = None  # slot choices were made for a different printer
+        return ams.plan(json.loads(job["filaments"] or "[]"), ams.trays(state),
+                        bool(p["use_ams"]), chosen)
+
+    def _next_job_for(self, p: dict, state: dict) -> tuple[dict, dict] | None:
         for job in db.list_jobs(("queued",)):
             if job["target_printer"] not in (None, p["id"]):
                 continue
-            if compatible(job["printer_model"], p["model"]):
-                return job
+            if not compatible(job["printer_model"], p["model"]):
+                continue
+            try:
+                return job, self.plan_for(p, job, state)
+            except ams.PlanError as e:
+                note = f"{p['name']}: {e}"
+                if job["error"] != note:
+                    db.update_job(job["id"], error=note)
         return None
 
     def _claim(self, jid: int, pid: int) -> bool:
@@ -267,26 +314,32 @@ class Manager:
                             " WHERE id=? AND status='queued'", (pid, jid))
             return cur.rowcount == 1
 
-    def _dispatch(self, p: dict, job: dict, client: BambuPrinter):
+    def _dispatch(self, p: dict, job: dict, plan: dict, client: BambuPrinter):
         pid, jid = p["id"], job["id"]
         rt = self.runtime[pid]
         remote = f"quilt3d_{jid}.gcode.3mf"
         try:
             rt["upload_progress"] = 0.0
             log.info("uploading job %s to %s", jid, p["name"])
-            client.upload(UPLOAD_DIR / job["stored_name"], remote,
-                          progress=lambda f: rt.__setitem__("upload_progress", f))
-            mapping = []
-            if p["use_ams"]:
-                ids = {f["id"] for f in json.loads(job["filaments"] or "[]")}
-                mapping = [i if (i + 1) in ids else -1 for i in range(max(ids, default=0))]
-            task_name = job["original_name"].removesuffix(".3mf").removesuffix(".gcode")
-            client.start_print(remote, job["plate"], task_name, bool(p["use_ams"]), mapping)
+            def progress(f):
+                if jid in self.cancelled:
+                    raise _Cancelled()
+                rt["upload_progress"] = f
+            client.upload(UPLOAD_DIR / job["stored_name"], remote, progress=progress)
+            if jid in self.cancelled:
+                raise _Cancelled()
+            client.start_print(remote, job["plate"], task_name(job), plan["use_ams"], plan["mapping"])
             db.update_job(jid, status="printing", started_at=time.time())
             rt["seen_active"] = False
             self.attempts.pop(jid, None)
             log.info("started job %s on %s", jid, p["name"])
+        except _Cancelled:
+            log.info("job %s was cancelled while being sent to %s", jid, p["name"])
+            db.update_job(jid, status="cancelled", finished_at=time.time(), error="Cancelled before it started")
         except Exception as e:
+            if jid in self.cancelled:  # upload aborted because of the cancel
+                db.update_job(jid, status="cancelled", finished_at=time.time(), error="Cancelled before it started")
+                return
             log.warning("dispatch of job %s to %s failed: %s", jid, p["name"], e)
             n = self.attempts[jid] = self.attempts.get(jid, 0) + 1
             if n >= MAX_ATTEMPTS:
@@ -297,11 +350,56 @@ class Manager:
                               error=f"Send attempt {n} failed: {e}")
             rt["cooldown_until"] = time.time() + 60
         finally:
+            self.cancelled.discard(jid)
             rt["dispatching"] = False
             rt.pop("upload_progress", None)
             self._wake.set()
 
     # ---- user actions -----------------------------------------------------
+
+    def cancel_job(self, job: dict, by: str) -> str | None:
+        """Cancel a job that has left the queue: abort the upload, or stop the print."""
+        jid = job["id"]
+        if job["status"] == "uploading":
+            self.cancelled.add(jid)  # the dispatch thread stops before starting the print
+            return None
+        if job["status"] != "printing":
+            return "This job isn't running"
+        client = self.clients.get(job["printer_id"])
+        if not client or not client.online:
+            return "The printer is offline, so the print can't be stopped from here"
+        try:
+            client.stop_print()
+        except ConnectionError as e:
+            return str(e)
+        db.update_job(jid, status="cancelled", finished_at=time.time(), error=f"Stopped by {by}")
+        db.update_printer(job["printer_id"], bed_clear=0)  # part of a print is probably on the bed
+        self.runtime.setdefault(job["printer_id"], {})["seen_active"] = False
+        log.info("job %s stopped by %s", jid, by)
+        self.poke()
+        return None
+
+    def dismiss_error(self, pid: int, code: str) -> str | None:
+        """Hide an error/warning from the dashboard. For a print error the printer is also
+        told to clear it. code is an HMS code, "print_error", or "all"."""
+        client = self.clients.get(pid)
+        if not client:
+            return "Printer isn't connected"
+        s = client.snapshot()
+        hidden = self.runtime.setdefault(pid, {}).setdefault("hidden", set())
+        err = s.get("print_error") or 0
+        if err and code in ("print_error", "all"):
+            hidden.add(f"err:{err}")
+            if client.online:
+                try:
+                    client.clean_print_error(err)
+                except ConnectionError:
+                    pass
+        for h in hms_entries(s.get("hms"), "") if code != "print_error" else []:
+            if code in (h["code"], "all"):
+                hidden.add(h["code"])
+        self.poke()
+        return None
 
     def clear_bed(self, pid: int) -> str | None:
         """Mark a printer's bed as cleared. Returns an error message if refused."""
@@ -319,7 +417,7 @@ class Manager:
 
     def printer_view(self, p: dict, jobs_by_id: dict[int, dict]) -> dict:
         client = self.client(p["id"])
-        rt = self.runtime.get(p["id"], {})
+        rt = self.runtime.setdefault(p["id"], {})
         s = client.snapshot() if client else {}
         state = s.get("gcode_state", "")
         online = bool(client and client.online)
@@ -327,14 +425,9 @@ class Manager:
                         if j["printer_id"] == p["id"] and j["status"] in ("uploading", "printing")), None)
         active = state in ACTIVE_STATES
         stage = s.get("stg_cur")
-        trays = []
-        for unit in (s.get("ams") or {}).get("ams") or []:
-            for t in unit.get("tray") or []:
-                trays.append({
-                    "unit": int(unit.get("id", 0)), "slot": int(t.get("id", 0)),
-                    "type": t.get("tray_type", ""), "color": "#" + (t.get("tray_color") or "")[:6]
-                    if t.get("tray_color") else "",
-                })
+        trays = ams.trays(s)
+        kind = kind_for(p["model"]) if p["camera"] else None
+        has_camera = bool(kind) and (kind == "jpeg" or ffmpeg_available())
         name = s.get("subtask_name") or ""
         thumb = None
         if current and current["has_thumb"]:
@@ -343,12 +436,35 @@ class Manager:
             thumb = self._queue_thumb(p["id"], name) or (
                 rt.get("preview_url") if rt.get("preview_key") == name else None)
         err = s.get("print_error") or 0
+        # Errors an admin dismissed stay hidden while the printer keeps reporting them;
+        # once the printer stops, they're forgotten so a new occurrence shows again.
+        hms = hms_entries(s.get("hms"), p["serial"])
+        hidden = rt.setdefault("hidden", set())
+        hidden &= {h["code"] for h in hms} | {f"err:{err}"}
+        hms = [h for h in hms if h["code"] not in hidden]
+        if f"err:{err}" in hidden:
+            err = 0
+        err_code = f"{err >> 16:04X}_{err & 0xFFFF:04X}" if err else ""
+        # Red "needs attention": the printer stopped itself and is waiting for someone, or
+        # something serious is wrong. A leftover code after a print ended (e.g. "The task
+        # was canceled") doesn't count; it's shown as the reason the print ended instead.
+        serious = [h for h in hms if h["severity"] in ("Fatal", "Serious")]
+        attention = online and bool((state == "PAUSE" and (err or hms)) or (active and err) or serious)
+        reason = ""
+        if attention:
+            # Explain whatever made it red: the error it stopped on, else the serious warning.
+            err_counts = bool(err) and (state == "PAUSE" or active)
+            reason = (errors.describe_error(err_code) if err_counts else "") or next(
+                (h["text"] for h in serious + hms if h["text"]), "") or (
+                f"Error {err_code}" if err_counts else f"Health warning {(serious + hms)[0]['code']}")
         if not p["enabled"]:
             label = "Disabled"
         elif not online:
             label = "Offline"
         elif current and current["status"] == "uploading":
             label = "Sending file"
+        elif attention:
+            label = "Paused – needs attention" if state == "PAUSE" else "Needs attention"
         else:
             label = STATE_LABELS.get(state, state.title() or "Connecting")
             if active and isinstance(stage, int) and stage in STAGES:
@@ -375,9 +491,19 @@ class Manager:
             "speed": SPEEDS.get(s.get("spd_lvl")),
             "wifi": s.get("wifi_signal"),
             "thumb": thumb,
-            "print_error": f"{err >> 16:04X}_{err & 0xFFFF:04X}" if err else "",
-            "hms_count": len(s.get("hms") or []),
-            "hms": hms_entries(s.get("hms"), p["serial"]),
+            "camera": f"/api/printers/{p['id']}/camera.mjpg" if has_camera and online else None,
+            "camera_live": bool(has_camera and self.cameras.get(p["id"]) and self.cameras[p["id"]].live()),
+            "use_ams": bool(p["use_ams"]),
+            "print_error": err_code,
+            "print_error_text": errors.describe_error(err_code) if err else "",
+            "attention": attention,
+            # Plain-English list of what's wrong, shown to everyone (codes/links are admin-only).
+            "issues": ([{"severity": "Error", "text": errors.describe_error(err_code) or f"Printer error {err_code}"}]
+                       if err else []) + [{"severity": h["severity"], "text": h["text"] or "Health warning (no description available)"}
+                                          for h in hms],
+            "attention_text": reason,
+            "hms_count": len(hms),
+            "hms": hms,
             "trays": trays,
             "upload_progress": rt.get("upload_progress"),
             "job_id": current["id"] if current else None,
@@ -393,16 +519,28 @@ class Manager:
         views = [self.printer_view(p, by_id) for p in printers]
         timeline = self._schedule(now, printers, views, live_jobs, finished)
         planned = {seg["job_id"]: seg for seg in timeline if seg.get("job_id")}
+        printer_by_id = {p["id"]: p for p in printers}
+        queue = []
+        for j in live_jobs:
+            view = self.job_view(j, planned.get(j["id"]))
+            pid = j["target_printer"] or view["planned_printer"]
+            client = self.client(pid) if pid else None
+            if j["status"] == "queued" and pid in printer_by_id and client and client.online:
+                try:
+                    view["ams"] = self.plan_for(printer_by_id[pid], j, client.snapshot())["slots"]
+                except ams.PlanError as e:
+                    view["ams_error"] = str(e)
+            queue.append(view)
         return {
             "now": now,
             "printers": views,
-            "queue": [self._job_view(j, planned.get(j["id"])) for j in live_jobs],
-            "history": [self._job_view(j) for j in finished],
+            "queue": queue,
+            "history": [self.job_view(j) for j in finished],
             "timeline": timeline,
         }
 
     @staticmethod
-    def _job_view(j: dict, plan: dict | None = None) -> dict:
+    def job_view(j: dict, plan: dict | None = None) -> dict:
         return {
             "id": j["id"],
             "name": j["original_name"],
@@ -422,6 +560,9 @@ class Manager:
             "finished_at": j["finished_at"],
             "planned_printer": plan["printer_id"] if plan else None,
             "planned_start": plan["start"] if plan else None,
+            "ams_choice": json.loads(j["ams_mapping"]) if j["ams_mapping"] else None,
+            "ams": None,
+            "ams_error": None,
         }
 
     def _schedule(self, now, printers, views, live_jobs, finished) -> list[dict]:

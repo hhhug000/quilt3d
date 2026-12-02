@@ -1,56 +1,71 @@
 {% extends "base.html" %}
-{% block status %}<span class="live" id="live"><i></i><span>Connecting…</span></span>{% endblock %}
+{% block status %}
+<span class="live" id="live"><i></i><span>Connecting…</span></span>
+<div class="stats" id="stats"></div>
+{% endblock %}
 {% block content %}
-<div class="summary" id="summary"></div>
+<div class="dash">
+  <div>
+    <div class="printers" id="printers">
+      {% if not printers %}
+      <div class="card empty-state"><b>No printers yet</b>An admin needs to add them first.</div>
+      {% endif %}
+    </div>
 
-<div class="printers" id="printers">
-  {% if not printers %}
-  <div class="panel empty">No printers yet. An admin can add them from the <a href="/admin">admin dashboard</a>.</div>
-  {% endif %}
-</div>
+    <section class="schedule">
+      <div class="sect-head"><h2>Schedule</h2><span>Estimated, assuming beds get cleared promptly</span></div>
+      <div class="card timeline" id="timeline"></div>
+    </section>
+  </div>
 
-<section>
-  <div class="head"><h2>Schedule</h2><span>Estimated, assuming beds get cleared promptly</span></div>
-  <div class="panel timeline" id="timeline"></div>
-</section>
-
-<section class="lower">
-  <section>
-    <div class="head"><h2>Queue</h2><span id="queue-count"></span></div>
-    <div id="queue"></div>
-  </section>
-
-  <div class="side">
-    <form class="panel add" id="upload">
+  <aside class="side">
+    <form class="card add" id="upload">
       <h2>Add a print</h2>
       <label class="drop" id="drop">
         <input type="file" name="file" accept=".3mf">
-        <b id="drop-name">Drop a .gcode.3mf here</b>
-        <span id="drop-hint">or click to choose a file</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 15V4m0 0L8 8m4-4 4 4"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/>
+        </svg>
+        <div><b id="drop-name">Drop a .gcode.3mf here</b><span id="drop-hint">or click to choose a file</span></div>
       </label>
       <label class="field"><span>Your name</span>
-        <input type="text" name="uploader" maxlength="60" placeholder="So people know whose print it is">
+        <input type="text" name="uploader" maxlength="60" placeholder="Who's it for?">
       </label>
-      <label class="field"><span>Printer</span>
-        <select name="target_printer">
-          <option value="">Any compatible printer</option>
-          {% for p in printers %}<option value="{{ p.id }}">{{ p.name }}</option>{% endfor %}
-        </select>
-      </label>
+      <input type="hidden" name="draft" value="1">
       <div class="progress hidden" id="upload-progress"><i></i></div>
-      <button class="btn primary go" type="submit">Add to queue</button>
-      <ol class="how">
-        <li>Slice in <b>Bambu Studio</b> or <b>OrcaSlicer</b>.</li>
-        <li><b>File → Export → Export plate sliced file</b>.</li>
-        <li>Drop it here. Max {{ max_mb }} MB.</li>
-      </ol>
+      <button class="btn primary big" type="submit">Choose printer &amp; filament →</button>
+      <p class="hint">Slice in <b>Bambu Studio</b> or <b>OrcaSlicer</b>, then <b>File → Export → Export plate sliced file</b>. Max {{ max_mb }} MB.</p>
     </form>
 
-    <section class="past">
-      <div class="head"><h2>Recently finished</h2></div>
-      <div id="history"></div>
+    <section class="card">
+      <div class="sect-head"><h2>Queue</h2><span id="queue-count"></span></div>
+      <div class="list" id="queue"></div>
     </section>
-  </div>
-</section>
+
+    <section class="card">
+      <div class="sect-head"><h2>Recently finished</h2></div>
+      <div class="list" id="history"></div>
+    </section>
+  </aside>
+</div>
+
+<dialog id="ams-dialog">
+  <form method="dialog" id="ams-form">
+    <div class="dlg-head">
+      <img class="th" id="ams-thumb" alt="">
+      <div><h3 id="ams-title">Printer &amp; filament</h3><p id="ams-name"></p></div>
+    </div>
+    <div class="dlg-body">
+      <label class="field"><span>Printer</span><select id="ams-printer"></select></label>
+      <div id="ams-fils"></div>
+    </div>
+    <div class="dlg-foot">
+      <button type="button" class="btn link danger" id="ams-cancel-job">Remove from queue</button>
+      <span class="grow"></span>
+      <button value="close" class="btn" id="ams-close">Close</button>
+      <button type="button" class="btn primary" id="ams-save">Save</button>
+    </div>
+  </form>
+</dialog>
 {% endblock %}
 {% block scripts %}<script src="/static/app.js"></script>{% endblock %}

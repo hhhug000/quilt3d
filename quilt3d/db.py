@@ -6,7 +6,7 @@ import threading
 import time
 from contextlib import contextmanager
 
-from .config import DB_PATH
+from .config import DB_PATH, THUMB_DIR, UPLOAD_DIR
 
 _lock = threading.RLock()
 _conn = sqlite3.connect(DB_PATH, check_same_thread=False, isolation_level=None)
@@ -51,8 +51,19 @@ CREATE TABLE IF NOT EXISTS jobs (
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status, position);
 """
 
+# Columns added after the first release; added to existing databases on startup.
+MIGRATIONS = {
+    "printers": {"camera": "INTEGER NOT NULL DEFAULT 1"},
+    "jobs": {"ams_mapping": "TEXT", "edit_token": "TEXT NOT NULL DEFAULT ''"},
+}
+
 with _lock:
     _conn.executescript(SCHEMA)
+    for table, cols in MIGRATIONS.items():
+        have = {r[1] for r in _conn.execute(f"PRAGMA table_info({table})")}
+        for col, decl in cols.items():
+            if col not in have:
+                _conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
 
 
 @contextmanager
@@ -93,11 +104,11 @@ def get_printer(pid: int) -> dict | None:
     return one("SELECT * FROM printers WHERE id=?", (pid,))
 
 
-def add_printer(name, ip, serial, access_code, model, use_ams) -> int:
+def add_printer(name, ip, serial, access_code, model, use_ams, camera=1) -> int:
     return execute(
-        "INSERT INTO printers(name, ip, serial, access_code, model, use_ams, created_at)"
-        " VALUES (?,?,?,?,?,?,?)",
-        (name, ip, serial, access_code, model, int(use_ams), time.time()),
+        "INSERT INTO printers(name, ip, serial, access_code, model, use_ams, camera, created_at)"
+        " VALUES (?,?,?,?,?,?,?,?)",
+        (name, ip, serial, access_code, model, int(use_ams), int(camera), time.time()),
     )
 
 
@@ -154,6 +165,44 @@ def update_job(jid: int, **fields):
 
 def delete_job(jid: int):
     execute("DELETE FROM jobs WHERE id=?", (jid,))
+
+
+def remove_job(job: dict):
+    """Delete a job with its thumbnail, and its file if no other job (plate) uses it."""
+    delete_job(job["id"])
+    (THUMB_DIR / f"{job['id']}.png").unlink(missing_ok=True)
+    if not one("SELECT 1 FROM jobs WHERE stored_name=?", (job["stored_name"],)):
+        (UPLOAD_DIR / job["stored_name"]).unlink(missing_ok=True)
+
+
+def submit_draft(jid: int):
+    """A draft (uploaded but not confirmed) joins the end of the queue."""
+    with tx() as c:
+        pos = c.execute("SELECT COALESCE(MAX(position), 0) + 1 FROM jobs").fetchone()[0]
+        c.execute("UPDATE jobs SET status='queued', position=?, created_at=? WHERE id=? AND status='draft'",
+                  (pos, time.time(), jid))
+
+
+def clear_queue() -> int:
+    """Remove every job still waiting (not ones being sent or printing)."""
+    jobs = query("SELECT * FROM jobs WHERE status IN ('queued','draft')")
+    for job in jobs:
+        remove_job(job)
+    return len(jobs)
+
+
+def clear_history() -> int:
+    jobs = query("SELECT * FROM jobs WHERE status IN ('done','failed','cancelled')")
+    for job in jobs:
+        remove_job(job)
+    return len(jobs)
+
+
+def purge_drafts(older_than: float) -> int:
+    old = query("SELECT * FROM jobs WHERE status='draft' AND created_at < ?", (older_than,))
+    for job in old:
+        remove_job(job)
+    return len(old)
 
 
 def move_job(jid: int, direction: int):

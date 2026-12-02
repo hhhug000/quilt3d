@@ -150,6 +150,10 @@ class BambuPrinter:
     def stop_print(self):
         self._publish({"print": {"command": "stop"}})
 
+    def clean_print_error(self, code: int):
+        """Acknowledge the current print error, like tapping OK on the printer's screen."""
+        self._publish({"print": {"command": "clean_print_error", "subtask_id": "", "print_error": code}})
+
     def start_print(self, remote_name: str, plate: int, task_name: str,
                     use_ams: bool = False, ams_mapping: list[int] | None = None):
         self._publish({"print": {
