@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Admin login · quilt3d{% endblock %}
+{% block content %}
+<section class="card narrow">
+  <h1>Admin login</h1>
+  {% if error %}<p class="flash error">{{ error }}</p>{% endif %}
+  <form method="post" action="/admin/login" class="stack">
+    <label>Password <input type="password" name="password" autofocus required></label>
+    <button class="primary">Log in</button>
+  </form>
+</section>
+{% endblock %}

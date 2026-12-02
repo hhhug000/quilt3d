@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block content %}
+<section>
+  <div class="section-head">
+    <h2>Printers</h2>
+    <span class="muted" id="updated"></span>
+  </div>
+  <div id="printers" class="printer-grid">
+    {% if not printers %}<p class="muted">No printers yet. An admin can add them from the <a href="/admin">admin dashboard</a>.</p>{% endif %}
+  </div>
+</section>
+
+<section>
+  <div class="section-head">
+    <h2>Schedule</h2>
+    <span class="muted">Estimated, assumes beds get cleared promptly</span>
+  </div>
+  <div id="timeline" class="card timeline"></div>
+</section>
+
+<div class="two-col">
+  <section>
+    <div class="section-head"><h2>Queue</h2><span class="muted" id="queue-count"></span></div>
+    <div id="queue" class="card list"></div>
+  </section>
+
+  <section>
+    <div class="section-head"><h2>Add a print</h2></div>
+    <form id="upload" class="card stack">
+      <label>Sliced file (.gcode.3mf)
+        <input type="file" name="file" accept=".3mf" required>
+      </label>
+      <label>Your name
+        <input type="text" name="uploader" maxlength="60" placeholder="So people know whose print it is">
+      </label>
+      <label>Printer
+        <select name="target_printer">
+          <option value="">Any compatible printer</option>
+          {% for p in printers %}<option value="{{ p.id }}">{{ p.name }}</option>{% endfor %}
+        </select>
+      </label>
+      <p class="muted small">In Bambu Studio / OrcaSlicer: slice, then <em>Export plate sliced file</em>. Max {{ max_mb }} MB.</p>
+      <button class="primary" type="submit">Add to queue</button>
+      <div class="progress hidden" id="upload-progress"><div></div></div>
+      <p id="upload-msg" class="small"></p>
+    </form>
+  </section>
+</div>
+
+<section>
+  <div class="section-head"><h2>Recently finished</h2></div>
+  <div id="history" class="card list"></div>
+</section>
+{% endblock %}
+{% block scripts %}<script src="/static/app.js"></script>{% endblock %}

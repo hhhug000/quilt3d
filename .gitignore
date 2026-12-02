@@ -221,3 +221,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# quilt3d runtime data (database, uploads, secret key)
+/data/

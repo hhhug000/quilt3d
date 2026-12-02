@@ -1,0 +1,184 @@
+"""Tiny SQLite layer. All access is serialised through one lock, which is plenty
+for a print farm (a handful of printers, a few writes a minute)."""
+
+import sqlite3
+import threading
+import time
+from contextlib import contextmanager
+
+from .config import DB_PATH
+
+_lock = threading.RLock()
+_conn = sqlite3.connect(DB_PATH, check_same_thread=False, isolation_level=None)
+_conn.row_factory = sqlite3.Row
+_conn.execute("PRAGMA journal_mode=WAL")
+_conn.execute("PRAGMA foreign_keys=ON")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS printers (
+    id            INTEGER PRIMARY KEY,
+    name          TEXT NOT NULL,
+    ip            TEXT NOT NULL,
+    serial        TEXT NOT NULL,
+    access_code   TEXT NOT NULL,
+    model         TEXT NOT NULL DEFAULT '',
+    enabled       INTEGER NOT NULL DEFAULT 1,
+    use_ams       INTEGER NOT NULL DEFAULT 0,
+    bed_clear     INTEGER NOT NULL DEFAULT 0,
+    created_at    REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS jobs (
+    id              INTEGER PRIMARY KEY,
+    original_name   TEXT NOT NULL,
+    stored_name     TEXT NOT NULL,
+    uploader        TEXT NOT NULL DEFAULT '',
+    printer_id      INTEGER REFERENCES printers(id) ON DELETE SET NULL,
+    target_printer  INTEGER REFERENCES printers(id) ON DELETE SET NULL,
+    status          TEXT NOT NULL DEFAULT 'queued',
+    position        REAL NOT NULL,
+    plate           INTEGER NOT NULL DEFAULT 1,
+    printer_model   TEXT NOT NULL DEFAULT '',
+    est_seconds     INTEGER NOT NULL DEFAULT 0,
+    weight_g        REAL NOT NULL DEFAULT 0,
+    filaments       TEXT NOT NULL DEFAULT '[]',
+    has_thumb       INTEGER NOT NULL DEFAULT 0,
+    error           TEXT NOT NULL DEFAULT '',
+    created_at      REAL NOT NULL,
+    started_at      REAL,
+    finished_at     REAL
+);
+CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status, position);
+"""
+
+with _lock:
+    _conn.executescript(SCHEMA)
+
+
+@contextmanager
+def tx():
+    with _lock:
+        _conn.execute("BEGIN")
+        try:
+            yield _conn
+        except BaseException:
+            _conn.execute("ROLLBACK")
+            raise
+        _conn.execute("COMMIT")
+
+
+def query(sql: str, args=()) -> list[dict]:
+    with _lock:
+        return [dict(r) for r in _conn.execute(sql, args).fetchall()]
+
+
+def one(sql: str, args=()) -> dict | None:
+    rows = query(sql, args)
+    return rows[0] if rows else None
+
+
+def execute(sql: str, args=()) -> int:
+    with _lock:
+        cur = _conn.execute(sql, args)
+        return cur.lastrowid
+
+
+# ---- printers -------------------------------------------------------------
+
+def list_printers() -> list[dict]:
+    return query("SELECT * FROM printers ORDER BY id")
+
+
+def get_printer(pid: int) -> dict | None:
+    return one("SELECT * FROM printers WHERE id=?", (pid,))
+
+
+def add_printer(name, ip, serial, access_code, model, use_ams) -> int:
+    return execute(
+        "INSERT INTO printers(name, ip, serial, access_code, model, use_ams, created_at)"
+        " VALUES (?,?,?,?,?,?,?)",
+        (name, ip, serial, access_code, model, int(use_ams), time.time()),
+    )
+
+
+def update_printer(pid: int, **fields):
+    if not fields:
+        return
+    cols = ", ".join(f"{k}=?" for k in fields)
+    execute(f"UPDATE printers SET {cols} WHERE id=?", (*fields.values(), pid))
+
+
+def delete_printer(pid: int):
+    execute("DELETE FROM printers WHERE id=?", (pid,))
+
+
+# ---- jobs -----------------------------------------------------------------
+
+def list_jobs(statuses: tuple[str, ...] | None = None, limit: int = 500) -> list[dict]:
+    if statuses:
+        marks = ",".join("?" * len(statuses))
+        return query(
+            f"SELECT * FROM jobs WHERE status IN ({marks}) ORDER BY position LIMIT ?",
+            (*statuses, limit),
+        )
+    return query("SELECT * FROM jobs ORDER BY position LIMIT ?", (limit,))
+
+
+def recent_finished(limit: int = 20) -> list[dict]:
+    return query(
+        "SELECT * FROM jobs WHERE status IN ('done','failed','cancelled')"
+        " ORDER BY COALESCE(finished_at, created_at) DESC LIMIT ?",
+        (limit,),
+    )
+
+
+def get_job(jid: int) -> dict | None:
+    return one("SELECT * FROM jobs WHERE id=?", (jid,))
+
+
+def add_job(**fields) -> int:
+    with tx() as c:
+        pos = c.execute("SELECT COALESCE(MAX(position), 0) + 1 FROM jobs").fetchone()[0]
+        fields = {"position": pos, "created_at": time.time(), **fields}
+        cols = ", ".join(fields)
+        marks = ",".join("?" * len(fields))
+        return c.execute(f"INSERT INTO jobs({cols}) VALUES ({marks})", tuple(fields.values())).lastrowid
+
+
+def update_job(jid: int, **fields):
+    if not fields:
+        return
+    cols = ", ".join(f"{k}=?" for k in fields)
+    execute(f"UPDATE jobs SET {cols} WHERE id=?", (*fields.values(), jid))
+
+
+def delete_job(jid: int):
+    execute("DELETE FROM jobs WHERE id=?", (jid,))
+
+
+def move_job(jid: int, direction: int):
+    """Swap a queued job with its neighbour in the queue (direction -1 = up, +1 = down)."""
+    with tx() as c:
+        job = c.execute("SELECT id, position FROM jobs WHERE id=?", (jid,)).fetchone()
+        if not job:
+            return
+        if direction < 0:
+            other = c.execute(
+                "SELECT id, position FROM jobs WHERE status='queued' AND position < ?"
+                " ORDER BY position DESC LIMIT 1", (job["position"],)).fetchone()
+        else:
+            other = c.execute(
+                "SELECT id, position FROM jobs WHERE status='queued' AND position > ?"
+                " ORDER BY position ASC LIMIT 1", (job["position"],)).fetchone()
+        if not other:
+            return
+        c.execute("UPDATE jobs SET position=? WHERE id=?", (other["position"], job["id"]))
+        c.execute("UPDATE jobs SET position=? WHERE id=?", (job["position"], other["id"]))
+
+
+def requeue_job(jid: int):
+    with tx() as c:
+        pos = c.execute("SELECT COALESCE(MAX(position), 0) + 1 FROM jobs").fetchone()[0]
+        c.execute(
+            "UPDATE jobs SET status='queued', printer_id=NULL, error='', started_at=NULL,"
+            " finished_at=NULL, position=? WHERE id=?", (pos, jid))

@@ -1,0 +1,141 @@
+{% extends "base.html" %}
+{% block title %}Admin · quilt3d{% endblock %}
+{% macro model_select(selected) -%}
+<select name="model">
+  <option value="" {% if not selected %}selected{% endif %}>Unknown (skip compatibility check)</option>
+  {% for code, label in models.items() %}
+  <option value="{{ code }}" {% if code == selected %}selected{% endif %}>{{ label }}</option>
+  {% endfor %}
+</select>
+{%- endmacro %}
+{% block content %}
+{% if flash %}<p class="flash {{ flash.kind }}">{{ flash.msg }}</p>{% endif %}
+
+<section>
+  <div class="section-head"><h2>Printers</h2></div>
+  {% for p in printers %}
+  {% set v = views.get(p.id) %}
+  <details class="card admin-printer">
+    <summary>
+      <strong>{{ p.name }}</strong>
+      <span class="muted small">{{ p.ip }} · {{ p.serial }} · {{ models.get(p.model, p.model) or "model not set" }}</span>
+      {% if v %}<span class="pill {% if not v.online %}off{% elif v.active %}busy{% elif v.needs_clear %}warn{% else %}ok{% endif %}">{{ v.label }}</span>{% endif %}
+      <span class="spacer"></span>
+      <span class="small muted">Bed: {{ "clear" if p.bed_clear else "needs clearing" }}</span>
+    </summary>
+
+    <div class="admin-actions">
+      {% for action, label in [("pause","Pause"),("resume","Resume"),("stop","Stop print"),("clear-bed","Mark bed clear"),("mark-dirty","Mark bed occupied")] %}
+      <form method="post" action="/admin/printers/{{ p.id }}/{{ action }}" class="inline"
+            {% if action == "stop" %}onsubmit='return confirm({{ ("Stop the current print on " ~ p.name ~ "?")|tojson }})'{% endif %}>
+        <button class="{{ 'danger' if action == 'stop' else '' }}">{{ label }}</button>
+      </form>
+      {% endfor %}
+      {% if v and v.error %}<span class="small err">{{ v.error }}</span>{% endif %}
+    </div>
+
+    <form method="post" action="/admin/printers/{{ p.id }}/edit" class="grid-form">
+      <label>Name <input name="name" value="{{ p.name }}" required></label>
+      <label>IP address <input name="ip" value="{{ p.ip }}" required></label>
+      <label>Serial number <input name="serial" value="{{ p.serial }}" required></label>
+      <label>Access code <input name="access_code" type="password" placeholder="unchanged" autocomplete="new-password"></label>
+      <label>Model {{ model_select(p.model) }}</label>
+      <div class="checks">
+        <label class="check"><input type="checkbox" name="use_ams" value="1" {% if p.use_ams %}checked{% endif %}> Print from AMS</label>
+        <label class="check"><input type="checkbox" name="enabled" value="1" {% if p.enabled %}checked{% endif %}> Enabled</label>
+      </div>
+      <div class="form-buttons"><button class="primary">Save</button></div>
+    </form>
+    <form method="post" action="/admin/printers/{{ p.id }}/delete" onsubmit='return confirm({{ ("Remove " ~ p.name ~ "?")|tojson }})'>
+      <button class="danger link">Remove printer</button>
+    </form>
+  </details>
+  {% else %}
+  <p class="muted">No printers yet.</p>
+  {% endfor %}
+
+  <div class="card">
+    <h3>Add printer</h3>
+    <p class="muted small">Enable <em>LAN Only Mode</em> on the printer (Settings → Network). The IP and access code are shown there; the serial number is under Settings → Device.</p>
+    <form method="post" action="/admin/printers" class="grid-form">
+      <label>Name <input name="name" placeholder="e.g. P1S #1" required></label>
+      <label>IP address <input name="ip" placeholder="192.168.1.50" required></label>
+      <label>Serial number <input name="serial" placeholder="01P00A..." required></label>
+      <label>Access code <input name="access_code" required autocomplete="off"></label>
+      <label>Model {{ model_select("") }}</label>
+      <div class="checks">
+        <label class="check"><input type="checkbox" name="use_ams" value="1"> Print from AMS</label>
+      </div>
+      <div class="form-buttons"><button class="primary">Add printer</button></div>
+    </form>
+  </div>
+</section>
+
+<section>
+  <div class="section-head"><h2>Queue</h2></div>
+  <div class="card">
+    <table class="table">
+      <thead><tr><th></th><th>File</th><th>By</th><th>Est.</th><th>Printer</th><th>Status</th><th></th></tr></thead>
+      <tbody>
+      {% for j in queue %}
+      <tr>
+        <td class="job-thumb">{% if j.has_thumb %}<img src="/thumbs/{{ j.id }}.png" alt="">{% endif %}</td>
+        <td>{{ j.original_name }}{% if j.error %}<div class="small err">{{ j.error }}</div>{% endif %}</td>
+        <td>{{ j.uploader }}</td>
+        <td>{{ (j.est_seconds // 3600) }}h {{ "%02d"|format((j.est_seconds % 3600) // 60) }}m</td>
+        <td>
+          {% if j.status == "queued" %}
+          <form method="post" action="/admin/jobs/{{ j.id }}/target" class="inline">
+            <select name="target_printer" onchange="this.form.submit()">
+              <option value="">Any</option>
+              {% for p in printers %}<option value="{{ p.id }}" {% if j.target_printer == p.id %}selected{% endif %}>{{ p.name }}</option>{% endfor %}
+            </select>
+          </form>
+          {% else %}
+          {% for p in printers if p.id == j.printer_id %}{{ p.name }}{% endfor %}
+          {% endif %}
+        </td>
+        <td>{{ j.status }}</td>
+        <td class="nowrap">
+          {% if j.status == "queued" %}
+          <form method="post" action="/admin/jobs/{{ j.id }}/up" class="inline"><button title="Move up">↑</button></form>
+          <form method="post" action="/admin/jobs/{{ j.id }}/down" class="inline"><button title="Move down">↓</button></form>
+          <form method="post" action="/admin/jobs/{{ j.id }}/cancel" class="inline"><button>Cancel</button></form>
+          <form method="post" action="/admin/jobs/{{ j.id }}/delete" class="inline" onsubmit="return confirm('Delete this job and its file?')"><button class="danger">Delete</button></form>
+          {% endif %}
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="7" class="muted">Queue is empty.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section>
+  <div class="section-head"><h2>History</h2></div>
+  <div class="card">
+    <table class="table">
+      <thead><tr><th></th><th>File</th><th>By</th><th>Printer</th><th>Status</th><th></th></tr></thead>
+      <tbody>
+      {% for j in history %}
+      <tr>
+        <td class="job-thumb">{% if j.has_thumb %}<img src="/thumbs/{{ j.id }}.png" alt="" loading="lazy">{% endif %}</td>
+        <td>{{ j.original_name }}{% if j.error %}<div class="small err">{{ j.error }}</div>{% endif %}</td>
+        <td>{{ j.uploader }}</td>
+        <td>{% for p in printers if p.id == j.printer_id %}{{ p.name }}{% endfor %}</td>
+        <td>{{ j.status }}</td>
+        <td class="nowrap">
+          <form method="post" action="/admin/jobs/{{ j.id }}/requeue" class="inline"><button>Print again</button></form>
+          <form method="post" action="/admin/jobs/{{ j.id }}/delete" class="inline" onsubmit="return confirm('Delete this job and its file?')"><button class="danger">Delete</button></form>
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="6" class="muted">Nothing yet.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

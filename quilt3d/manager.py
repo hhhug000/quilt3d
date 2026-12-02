@@ -1,0 +1,398 @@
+"""Printer connections, queue dispatch and schedule estimation."""
+
+import json
+import logging
+import threading
+import time
+
+from . import db
+from .bambu import BambuPrinter
+from .config import UPLOAD_DIR
+from .threemf import MODELS
+
+log = logging.getLogger(__name__)
+
+ACTIVE_STATES = {"RUNNING", "PREPARE", "PAUSE", "SLICING", "INIT"}
+READY_STATES = {"IDLE", "FINISH", "FAILED"}
+MAX_ATTEMPTS = 3
+TICK_SECONDS = 2.0
+# After sending a print we wait this long for the printer to report it started
+# before deciding what happened from the reported state.
+START_GRACE_SECONDS = 180
+
+STAGES = {
+    1: "Auto bed levelling", 2: "Heatbed preheating", 3: "Vibration compensation",
+    4: "Changing filament", 5: "M400 pause", 6: "Paused: filament runout",
+    7: "Heating hotend", 8: "Calibrating extrusion", 9: "Scanning bed surface",
+    10: "Inspecting first layer", 11: "Identifying build plate", 12: "Calibrating micro lidar",
+    13: "Homing toolhead", 14: "Cleaning nozzle tip", 15: "Checking extruder temperature",
+    16: "Paused by user", 17: "Paused: front cover fell", 18: "Calibrating micro lidar",
+    19: "Calibrating extrusion flow", 20: "Paused: nozzle temperature malfunction",
+    21: "Paused: heatbed temperature malfunction", 22: "Unloading filament",
+    23: "Paused: skipped step", 24: "Loading filament", 25: "Calibrating motor noise",
+    26: "Paused: AMS lost", 27: "Paused: low heat-break fan speed",
+    28: "Paused: chamber temperature control error", 29: "Cooling chamber",
+    30: "Paused by user G-code", 31: "Motor noise showoff",
+    32: "Paused: nozzle filament covered", 33: "Paused: cutter error",
+    34: "Paused: first layer error", 35: "Paused: nozzle clog",
+}
+STATE_LABELS = {
+    "IDLE": "Idle", "PREPARE": "Preparing", "RUNNING": "Printing", "PAUSE": "Paused",
+    "FINISH": "Finished", "FAILED": "Failed", "SLICING": "Slicing", "INIT": "Starting",
+}
+SPEEDS = {1: "Silent", 2: "Standard", 3: "Sport", 4: "Ludicrous"}
+
+# Sliced files are only safe on the model they were sliced for. X1 and X1C share profiles.
+_MODEL_GROUPS = [{"BL-P001", "BL-P002"}]
+
+
+def compatible(job_model: str, printer_model: str) -> bool:
+    if not job_model or not printer_model or job_model == printer_model:
+        return True
+    return any(job_model in g and printer_model in g for g in _MODEL_GROUPS)
+
+
+class Manager:
+    def __init__(self):
+        self.clients: dict[int, BambuPrinter] = {}
+        self.runtime: dict[int, dict] = {}
+        self.attempts: dict[int, int] = {}
+        self._lock = threading.RLock()
+        self._wake = threading.Event()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    # ---- lifecycle --------------------------------------------------------
+
+    def start(self):
+        # Anything mid-upload when we last stopped never reached the printer.
+        for job in db.list_jobs(("uploading",)):
+            db.update_job(job["id"], status="queued", printer_id=None,
+                          error="Upload interrupted by restart")
+        for p in db.list_printers():
+            self.connect(p["id"])
+        self._thread = threading.Thread(target=self._loop, name="dispatcher", daemon=True)
+        self._thread.start()
+
+    def shutdown(self):
+        self._stop.set()
+        self._wake.set()
+        with self._lock:
+            for c in self.clients.values():
+                c.stop()
+            self.clients.clear()
+
+    def connect(self, pid: int):
+        """(Re)connect a printer from its DB row. Call after adding or editing one."""
+        self.disconnect(pid)
+        p = db.get_printer(pid)
+        if not p or not p["enabled"]:
+            return
+        client = BambuPrinter(p["ip"], p["serial"], p["access_code"],
+                              on_update=lambda _c: self._wake.set())
+        with self._lock:
+            self.clients[pid] = client
+            self.runtime.setdefault(pid, {})
+        client.start()
+
+    def disconnect(self, pid: int):
+        with self._lock:
+            client = self.clients.pop(pid, None)
+        if client:
+            client.stop()
+
+    def client(self, pid: int) -> BambuPrinter | None:
+        with self._lock:
+            return self.clients.get(pid)
+
+    def poke(self):
+        self._wake.set()
+
+    # ---- dispatcher loop --------------------------------------------------
+
+    def _loop(self):
+        last_pushall = time.time()
+        while not self._stop.is_set():
+            self._wake.wait(TICK_SECONDS)
+            self._wake.clear()
+            try:
+                for p in db.list_printers():
+                    self._tick(p)
+                if time.time() - last_pushall > 300:
+                    last_pushall = time.time()
+                    for c in list(self.clients.values()):
+                        if c.online:
+                            try:
+                                c.request_full_status()
+                            except ConnectionError:
+                                pass
+            except Exception:
+                log.exception("dispatcher tick failed")
+
+    def _tick(self, p: dict):
+        pid = p["id"]
+        client = self.client(pid)
+        if not client or not client.online or not client.last_update:
+            return
+        rt = self.runtime.setdefault(pid, {})
+        state = client.state.get("gcode_state", "")
+
+        if state in ACTIVE_STATES and p["bed_clear"]:
+            db.update_printer(pid, bed_clear=0)  # something is (about to be) on the bed
+
+        current = db.one("SELECT * FROM jobs WHERE printer_id=? AND status IN ('uploading','printing')",
+                         (pid,))
+        if current and current["status"] == "printing":
+            self._track(client, rt, current, state)
+            return
+        if current or rt.get("dispatching"):
+            return
+
+        if (p["enabled"] and p["bed_clear"] and state in READY_STATES
+                and time.time() >= rt.get("cooldown_until", 0)):
+            job = self._next_job_for(p)
+            if job and self._claim(job["id"], pid):
+                rt["dispatching"] = True
+                threading.Thread(target=self._dispatch, args=(p, job, client),
+                                 name=f"dispatch-{job['id']}", daemon=True).start()
+
+    def _track(self, client: BambuPrinter, rt: dict, job: dict, state: str):
+        if state in ACTIVE_STATES:
+            rt["seen_active"] = True
+            return
+        if not rt.get("seen_active") and time.time() - (job["started_at"] or 0) < START_GRACE_SECONDS:
+            return  # printer hasn't picked the job up yet
+        now = time.time()
+        if state == "FINISH":
+            db.update_job(job["id"], status="done", finished_at=now)
+        elif state == "FAILED":
+            err = client.state.get("print_error") or 0
+            db.update_job(job["id"], status="failed", finished_at=now,
+                          error=f"Printer reported failure (error {err:08X})" if err else "Printer reported failure")
+        else:
+            db.update_job(job["id"], status="failed", finished_at=now,
+                          error=f"Print did not run (printer went to {state or 'unknown'})")
+        if state in ("FINISH", "FAILED"):
+            db.update_printer(job["printer_id"], bed_clear=0)
+        rt["seen_active"] = False
+        log.info("job %s finished on printer with state %s", job["id"], state)
+
+    def _next_job_for(self, p: dict) -> dict | None:
+        for job in db.list_jobs(("queued",)):
+            if job["target_printer"] not in (None, p["id"]):
+                continue
+            if compatible(job["printer_model"], p["model"]):
+                return job
+        return None
+
+    def _claim(self, jid: int, pid: int) -> bool:
+        with db.tx() as c:
+            cur = c.execute("UPDATE jobs SET status='uploading', printer_id=?, error=''"
+                            " WHERE id=? AND status='queued'", (pid, jid))
+            return cur.rowcount == 1
+
+    def _dispatch(self, p: dict, job: dict, client: BambuPrinter):
+        pid, jid = p["id"], job["id"]
+        rt = self.runtime[pid]
+        remote = f"quilt3d_{jid}.gcode.3mf"
+        try:
+            rt["upload_progress"] = 0.0
+            log.info("uploading job %s to %s", jid, p["name"])
+            client.upload(UPLOAD_DIR / job["stored_name"], remote,
+                          progress=lambda f: rt.__setitem__("upload_progress", f))
+            mapping = []
+            if p["use_ams"]:
+                ids = {f["id"] for f in json.loads(job["filaments"] or "[]")}
+                mapping = [i if (i + 1) in ids else -1 for i in range(max(ids, default=0))]
+            task_name = job["original_name"].removesuffix(".3mf").removesuffix(".gcode")
+            client.start_print(remote, job["plate"], task_name, bool(p["use_ams"]), mapping)
+            db.update_job(jid, status="printing", started_at=time.time())
+            rt["seen_active"] = False
+            self.attempts.pop(jid, None)
+            log.info("started job %s on %s", jid, p["name"])
+        except Exception as e:
+            log.warning("dispatch of job %s to %s failed: %s", jid, p["name"], e)
+            n = self.attempts[jid] = self.attempts.get(jid, 0) + 1
+            if n >= MAX_ATTEMPTS:
+                db.update_job(jid, status="failed", printer_id=None, finished_at=time.time(),
+                              error=f"Could not send to printer: {e}")
+            else:
+                db.update_job(jid, status="queued", printer_id=None,
+                              error=f"Send attempt {n} failed: {e}")
+            rt["cooldown_until"] = time.time() + 60
+        finally:
+            rt["dispatching"] = False
+            rt.pop("upload_progress", None)
+            self._wake.set()
+
+    # ---- user actions -----------------------------------------------------
+
+    def clear_bed(self, pid: int) -> str | None:
+        """Mark a printer's bed as cleared. Returns an error message if refused."""
+        p = db.get_printer(pid)
+        if not p:
+            return "Unknown printer"
+        client = self.client(pid)
+        if client and client.state.get("gcode_state") in ACTIVE_STATES:
+            return "Printer is still printing"
+        db.update_printer(pid, bed_clear=1)
+        self._wake.set()
+        return None
+
+    # ---- views ------------------------------------------------------------
+
+    def printer_view(self, p: dict, jobs_by_id: dict[int, dict]) -> dict:
+        client = self.client(p["id"])
+        rt = self.runtime.get(p["id"], {})
+        s = client.snapshot() if client else {}
+        state = s.get("gcode_state", "")
+        online = bool(client and client.online)
+        current = next((j for j in jobs_by_id.values()
+                        if j["printer_id"] == p["id"] and j["status"] in ("uploading", "printing")), None)
+        active = state in ACTIVE_STATES
+        stage = s.get("stg_cur")
+        trays = []
+        for unit in (s.get("ams") or {}).get("ams") or []:
+            for t in unit.get("tray") or []:
+                trays.append({
+                    "unit": int(unit.get("id", 0)), "slot": int(t.get("id", 0)),
+                    "type": t.get("tray_type", ""), "color": "#" + (t.get("tray_color") or "")[:6]
+                    if t.get("tray_color") else "",
+                })
+        if not p["enabled"]:
+            label = "Disabled"
+        elif not online:
+            label = "Offline"
+        elif current and current["status"] == "uploading":
+            label = "Sending file"
+        else:
+            label = STATE_LABELS.get(state, state.title() or "Connecting")
+            if active and isinstance(stage, int) and stage in STAGES:
+                label = STAGES[stage]
+        return {
+            "id": p["id"],
+            "name": p["name"],
+            "model": MODELS.get(p["model"], p["model"]),
+            "enabled": bool(p["enabled"]),
+            "online": online,
+            "state": state,
+            "label": label,
+            "active": active,
+            "bed_clear": bool(p["bed_clear"]),
+            "needs_clear": online and not p["bed_clear"] and not active,
+            "file": s.get("subtask_name") or s.get("gcode_file") or "",
+            "progress": s.get("mc_percent") if active or state == "FINISH" else None,
+            "remaining_min": s.get("mc_remaining_time") if active else None,
+            "layer": s.get("layer_num"),
+            "total_layers": s.get("total_layer_num"),
+            "nozzle": [s.get("nozzle_temper"), s.get("nozzle_target_temper")],
+            "bed": [s.get("bed_temper"), s.get("bed_target_temper")],
+            "chamber": s.get("chamber_temper"),
+            "speed": SPEEDS.get(s.get("spd_lvl")),
+            "wifi": s.get("wifi_signal"),
+            "print_error": s.get("print_error") or 0,
+            "hms_count": len(s.get("hms") or []),
+            "trays": trays,
+            "upload_progress": rt.get("upload_progress"),
+            "job_id": current["id"] if current else None,
+            "error": client.last_error if client else "",
+        }
+
+    def snapshot(self) -> dict:
+        now = time.time()
+        printers = db.list_printers()
+        live_jobs = db.list_jobs(("queued", "uploading", "printing"))
+        finished = db.recent_finished(30)
+        by_id = {j["id"]: j for j in live_jobs}
+        views = [self.printer_view(p, by_id) for p in printers]
+        timeline = self._schedule(now, printers, views, live_jobs, finished)
+        planned = {seg["job_id"]: seg for seg in timeline if seg.get("job_id")}
+        return {
+            "now": now,
+            "printers": views,
+            "queue": [self._job_view(j, planned.get(j["id"])) for j in live_jobs],
+            "history": [self._job_view(j) for j in finished],
+            "timeline": timeline,
+        }
+
+    @staticmethod
+    def _job_view(j: dict, plan: dict | None = None) -> dict:
+        return {
+            "id": j["id"],
+            "name": j["original_name"],
+            "plate": j["plate"],
+            "uploader": j["uploader"],
+            "status": j["status"],
+            "printer_id": j["printer_id"],
+            "target_printer": j["target_printer"],
+            "model": MODELS.get(j["printer_model"], j["printer_model"]),
+            "est_seconds": j["est_seconds"],
+            "weight_g": j["weight_g"],
+            "filaments": json.loads(j["filaments"] or "[]"),
+            "thumb": f"/thumbs/{j['id']}.png" if j["has_thumb"] else None,
+            "error": j["error"],
+            "created_at": j["created_at"],
+            "started_at": j["started_at"],
+            "finished_at": j["finished_at"],
+            "planned_printer": plan["printer_id"] if plan else None,
+            "planned_start": plan["start"] if plan else None,
+        }
+
+    def _schedule(self, now, printers, views, live_jobs, finished) -> list[dict]:
+        """Greedy estimate of when everything will print. Ignores the time people take
+        to clear beds, so treat it as 'earliest possible'."""
+        segs: list[dict] = []
+        free_at: dict[int, float] = {}
+        view_by_id = {v["id"]: v for v in views}
+        model_by_id = {p["id"]: p["model"] for p in printers}
+
+        for j in finished:
+            if j["printer_id"] in view_by_id and j["started_at"] and j["finished_at"] \
+                    and now - j["finished_at"] < 12 * 3600:
+                segs.append({"printer_id": j["printer_id"], "job_id": j["id"], "name": j["original_name"],
+                             "start": j["started_at"], "end": j["finished_at"], "kind": j["status"]})
+
+        for v in views:
+            pid = v["id"]
+            if not v["enabled"]:
+                continue
+            start = end = now
+            if v["active"]:
+                remaining = (v["remaining_min"] or 0) * 60
+                end = now + remaining
+                job = next((j for j in live_jobs if j["printer_id"] == pid and j["status"] == "printing"), None)
+                pct = v["progress"] or 0
+                if job and job["started_at"]:
+                    start = job["started_at"]
+                elif 0 < pct < 100:
+                    start = now - remaining * pct / (100 - pct)
+                segs.append({"printer_id": pid, "job_id": job["id"] if job else None,
+                             "name": v["file"] or "Print", "start": start, "end": end, "kind": "printing"})
+            if v["online"]:
+                free_at[pid] = end
+
+        for j in live_jobs:
+            if j["status"] == "printing":
+                continue
+            if j["status"] == "uploading":
+                pid = j["printer_id"]
+                if pid in free_at:
+                    end = free_at[pid] + (j["est_seconds"] or 0)
+                    segs.append({"printer_id": pid, "job_id": j["id"], "name": j["original_name"],
+                                 "start": free_at[pid], "end": end, "kind": "printing"})
+                    free_at[pid] = end
+                continue
+            options = [pid for pid in free_at
+                       if j["target_printer"] in (None, pid) and compatible(j["printer_model"], model_by_id[pid])]
+            if not options:
+                continue
+            pid = min(options, key=free_at.__getitem__)
+            start = free_at[pid]
+            end = start + max(j["est_seconds"] or 0, 60)
+            free_at[pid] = end
+            segs.append({"printer_id": pid, "job_id": j["id"], "name": j["original_name"],
+                         "start": start, "end": end, "kind": "queued"})
+        return segs
+
+
+manager = Manager()

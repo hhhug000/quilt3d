@@ -1,0 +1,255 @@
+"""Bambu Lab printer LAN-mode client.
+
+LAN mode exposes two services, both authenticated with user ``bblp`` and the
+printer's access code:
+
+* MQTT over TLS on port 8883 - status reports on ``device/<serial>/report``,
+  commands on ``device/<serial>/request``.
+* Implicit FTPS on port 990 - file storage (the SD card / internal storage).
+
+Both use a self-signed certificate, so verification is disabled.
+"""
+
+import ftplib
+import json
+import logging
+import socket
+import ssl
+import threading
+import time
+from pathlib import Path
+from typing import Callable
+
+import paho.mqtt.client as mqtt
+
+log = logging.getLogger(__name__)
+
+MQTT_PORT = 8883
+FTP_PORT = 990
+USERNAME = "bblp"
+
+
+def _insecure_ctx() -> ssl.SSLContext:
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    return ctx
+
+
+def _merge(dst: dict, src: dict):
+    for k, v in src.items():
+        if isinstance(v, dict) and isinstance(dst.get(k), dict):
+            _merge(dst[k], v)
+        else:
+            dst[k] = v
+
+
+class BambuPrinter:
+    def __init__(self, ip: str, serial: str, access_code: str,
+                 on_update: Callable[["BambuPrinter"], None] | None = None):
+        self.ip = ip
+        self.serial = serial
+        self.access_code = access_code
+        self.on_update = on_update
+        self.state: dict = {}
+        self.online = False
+        self.last_error = ""
+        self.last_update = 0.0
+        self._lock = threading.Lock()
+        self._seq = 0
+
+        self._client = mqtt.Client(
+            mqtt.CallbackAPIVersion.VERSION2,
+            client_id=f"quilt3d-{serial}-{int(time.time())}",
+            clean_session=True,
+        )
+        self._client.username_pw_set(USERNAME, access_code)
+        self._client.tls_set_context(_insecure_ctx())
+        self._client.tls_insecure_set(True)
+        self._client.reconnect_delay_set(min_delay=2, max_delay=30)
+        self._client.on_connect = self._on_connect
+        self._client.on_disconnect = self._on_disconnect
+        self._client.on_message = self._on_message
+
+    # ---- lifecycle --------------------------------------------------------
+
+    def start(self):
+        self._client.connect_async(self.ip, MQTT_PORT, keepalive=30)
+        self._client.loop_start()
+
+    def stop(self):
+        try:
+            self._client.disconnect()
+        finally:
+            self._client.loop_stop()
+
+    # ---- mqtt callbacks ---------------------------------------------------
+
+    def _on_connect(self, client, userdata, flags, reason_code, properties):
+        if reason_code.is_failure:
+            self.online = False
+            self.last_error = f"MQTT connect failed: {reason_code}"
+            log.warning("[%s] %s", self.serial, self.last_error)
+            self._notify()
+            return
+        log.info("[%s] connected to %s", self.serial, self.ip)
+        self.online = True
+        self.last_error = ""
+        client.subscribe(f"device/{self.serial}/report")
+        self.request_full_status()
+        self._notify()
+
+    def _on_disconnect(self, client, userdata, flags, reason_code, properties):
+        if self.online:
+            log.info("[%s] disconnected: %s", self.serial, reason_code)
+        self.online = False
+        self._notify()
+
+    def _on_message(self, client, userdata, msg):
+        try:
+            data = json.loads(msg.payload)
+        except ValueError:
+            return
+        report = data.get("print")
+        if not isinstance(report, dict):
+            return
+        # P1/A1 series send partial deltas, X1 sends full reports - merging handles both.
+        with self._lock:
+            _merge(self.state, report)
+            self.last_update = time.time()
+        self._notify()
+
+    def _notify(self):
+        if self.on_update:
+            try:
+                self.on_update(self)
+            except Exception:
+                log.exception("on_update callback failed")
+
+    # ---- commands ---------------------------------------------------------
+
+    def _publish(self, payload: dict):
+        self._seq += 1
+        for section in payload.values():
+            if isinstance(section, dict):
+                section["sequence_id"] = str(self._seq)
+        info = self._client.publish(f"device/{self.serial}/request", json.dumps(payload))
+        if info.rc != mqtt.MQTT_ERR_SUCCESS:
+            raise ConnectionError(f"MQTT publish failed (rc={info.rc})")
+
+    def request_full_status(self):
+        self._publish({"pushing": {"command": "pushall", "version": 1, "push_target": 1}})
+
+    def pause(self):
+        self._publish({"print": {"command": "pause"}})
+
+    def resume(self):
+        self._publish({"print": {"command": "resume"}})
+
+    def stop_print(self):
+        self._publish({"print": {"command": "stop"}})
+
+    def start_print(self, remote_name: str, plate: int, task_name: str,
+                    use_ams: bool = False, ams_mapping: list[int] | None = None):
+        self._publish({"print": {
+            "command": "project_file",
+            "param": f"Metadata/plate_{plate}.gcode",
+            "url": f"file:///sdcard/{remote_name}",
+            "subtask_name": task_name,
+            "project_id": "0",
+            "profile_id": "0",
+            "task_id": "0",
+            "subtask_id": "0",
+            "md5": "",
+            "bed_type": "auto",
+            "timelapse": False,
+            "bed_leveling": True,
+            "flow_cali": True,
+            "vibration_cali": True,
+            "layer_inspect": True,
+            "use_ams": use_ams,
+            "ams_mapping": ams_mapping or [],
+        }})
+
+    # ---- file transfer ----------------------------------------------------
+
+    def upload(self, local: Path, remote_name: str,
+               progress: Callable[[float], None] | None = None):
+        upload_file(self.ip, self.access_code, local, remote_name, progress)
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            return json.loads(json.dumps(self.state))
+
+
+class _ImplicitFTPS(ftplib.FTP_TLS):
+    """ftplib only speaks explicit FTPS; Bambu printers use implicit FTPS on 990.
+    The data channel must also reuse the control channel's TLS session."""
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self._sock = None
+
+    @property
+    def sock(self):
+        return self._sock
+
+    @sock.setter
+    def sock(self, value):
+        if value is not None and not isinstance(value, ssl.SSLSocket):
+            value = self.context.wrap_socket(value, server_hostname=self.host)
+        self._sock = value
+
+    def ntransfercmd(self, cmd, rest=None):
+        conn, size = ftplib.FTP.ntransfercmd(self, cmd, rest)
+        if self._prot_p:
+            conn = self.context.wrap_socket(conn, server_hostname=self.host,
+                                            session=self.sock.session)
+        return conn, size
+
+    def storbinary(self, cmd, fp, blocksize=65536, callback=None, rest=None):
+        # Same as ftplib's, minus conn.unwrap(), which hangs on Bambu firmware.
+        self.voidcmd("TYPE I")
+        conn = self.transfercmd(cmd, rest)
+        try:
+            while buf := fp.read(blocksize):
+                conn.sendall(buf)
+                if callback:
+                    callback(buf)
+        finally:
+            conn.close()
+        return self.voidresp()
+
+
+def upload_file(ip: str, access_code: str, local: Path, remote_name: str,
+                progress: Callable[[float], None] | None = None):
+    total = local.stat().st_size or 1
+    sent = 0
+
+    def cb(buf):
+        nonlocal sent
+        sent += len(buf)
+        if progress:
+            progress(sent / total)
+
+    ftp = _ImplicitFTPS(context=_insecure_ctx(), timeout=30)
+    try:
+        ftp.connect(ip, FTP_PORT)
+        ftp.login(USERNAME, access_code)
+        ftp.prot_p()
+        with open(local, "rb") as fp:
+            ftp.storbinary(f"STOR {remote_name}", fp, callback=cb)
+    finally:
+        try:
+            ftp.quit()
+        except (OSError, ftplib.Error, EOFError):
+            ftp.close()
+
+
+def probe(ip: str, timeout: float = 3.0) -> bool:
+    """Quick reachability check for the admin form."""
+    try:
+        with socket.create_connection((ip, MQTT_PORT), timeout=timeout):
+            return True
+    except OSError:
+        return False

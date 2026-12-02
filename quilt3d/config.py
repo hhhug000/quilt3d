@@ -1,0 +1,39 @@
+import logging
+import os
+import secrets
+from pathlib import Path
+
+log = logging.getLogger(__name__)
+
+DATA_DIR = Path(os.environ.get("QUILT_DATA_DIR", "data")).resolve()
+UPLOAD_DIR = DATA_DIR / "uploads"
+THUMB_DIR = DATA_DIR / "thumbs"
+DB_PATH = DATA_DIR / "quilt3d.db"
+
+MAX_UPLOAD_MB = int(os.environ.get("QUILT_MAX_UPLOAD_MB", "512"))
+
+for d in (DATA_DIR, UPLOAD_DIR, THUMB_DIR):
+    d.mkdir(parents=True, exist_ok=True)
+
+
+def _secret_key() -> str:
+    if key := os.environ.get("QUILT_SECRET_KEY"):
+        return key
+    path = DATA_DIR / "secret_key"
+    if path.exists():
+        return path.read_text().strip()
+    key = secrets.token_urlsafe(32)
+    path.write_text(key)
+    path.chmod(0o600)
+    return key
+
+
+SECRET_KEY = _secret_key()
+
+ADMIN_PASSWORD = os.environ.get("QUILT_ADMIN_PASSWORD") or ""
+if not ADMIN_PASSWORD:
+    ADMIN_PASSWORD = secrets.token_urlsafe(9)
+    log.warning(
+        "QUILT_ADMIN_PASSWORD not set, using a temporary admin password for this run: %s",
+        ADMIN_PASSWORD,
+    )

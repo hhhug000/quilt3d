@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}quilt3d{% endblock %}</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/">quilt<span>3d</span></a>
+    <nav>
+      <a href="/">Printers</a>
+      <a href="/admin">Admin</a>
+      {% if request.session.get('admin') %}
+      <form method="post" action="/admin/logout" class="inline"><button class="link">Log out</button></form>
+      {% endif %}
+    </nav>
+  </header>
+  <main>
+    {% block content %}{% endblock %}
+  </main>
+  {% block scripts %}{% endblock %}
+</body>
+</html>
