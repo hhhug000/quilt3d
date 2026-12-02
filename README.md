@@ -22,6 +22,8 @@ QUILT_ADMIN_PASSWORD=change-me .venv/bin/python -m quilt3d --port 8000
 
 ### Docker (optional)
 
+Edit the password in `compose.yaml`, then `docker compose up -d --build`. Or by hand:
+
 ```sh
 docker build -t quilt3d .
 docker run -d --name quilt3d -p 8000:8000 \
