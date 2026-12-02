@@ -5,6 +5,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     QUILT_DATA_DIR=/data
 
 WORKDIR /app
+# ffmpeg is only needed for X1/H2/P2-series cameras (RTSP).
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
