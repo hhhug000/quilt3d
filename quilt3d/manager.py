@@ -2,12 +2,14 @@
 
 import json
 import logging
+import re
 import threading
 import time
+import zipfile
 
 from . import db
-from .bambu import BambuPrinter
-from .config import UPLOAD_DIR
+from .bambu import BambuPrinter, download_job_file
+from .config import THUMB_DIR, UPLOAD_DIR
 from .threemf import MODELS
 
 log = logging.getLogger(__name__)
@@ -41,6 +43,30 @@ STATE_LABELS = {
     "FINISH": "Finished", "FAILED": "Failed", "SLICING": "Slicing", "INIT": "Starting",
 }
 SPEEDS = {1: "Silent", 2: "Standard", 3: "Sport", 4: "Ludicrous"}
+HMS_SEVERITY = {1: "Fatal", 2: "Serious", 3: "Warning", 4: "Info"}
+# States in which the printer has a job loaded worth showing a preview for.
+JOB_STATES = ACTIVE_STATES | {"FINISH", "FAILED"}
+
+
+def task_name(job: dict) -> str:
+    """The subtask name we send with a job, which the printer echoes back."""
+    return job["original_name"].removesuffix(".3mf").removesuffix(".gcode")
+
+
+def hms_entries(entries: list, serial: str) -> list[dict]:
+    out = []
+    for e in entries or []:
+        try:
+            attr, code = int(e.get("attr", 0)), int(e.get("code", 0))
+        except (TypeError, ValueError, AttributeError):
+            continue
+        full = f"{attr >> 16:04X}{attr & 0xFFFF:04X}{code >> 16:04X}{code & 0xFFFF:04X}"
+        out.append({
+            "code": "_".join(full[i:i + 4] for i in range(0, 16, 4)),
+            "severity": HMS_SEVERITY.get(code >> 16, "Unknown"),
+            "url": f"https://e.bambulab.com/index.php?e={full}&d={serial}&s=device_hms&lang=en",
+        })
+    return out
 
 # Sliced files are only safe on the model they were sliced for. X1 and X1C share profiles.
 _MODEL_GROUPS = [{"BL-P001", "BL-P002"}]
@@ -139,6 +165,7 @@ class Manager:
 
         if state in ACTIVE_STATES and p["bed_clear"]:
             db.update_printer(pid, bed_clear=0)  # something is (about to be) on the bed
+        self._maybe_fetch_preview(p, client, rt, state)
 
         current = db.one("SELECT * FROM jobs WHERE printer_id=? AND status IN ('uploading','printing')",
                          (pid,))
@@ -168,7 +195,8 @@ class Manager:
         elif state == "FAILED":
             err = client.state.get("print_error") or 0
             db.update_job(job["id"], status="failed", finished_at=now,
-                          error=f"Printer reported failure (error {err:08X})" if err else "Printer reported failure")
+                          error=f"Printer reported failure (error {err >> 16:04X}_{err & 0xFFFF:04X})"
+                          if err else "Printer reported failure")
         else:
             db.update_job(job["id"], status="failed", finished_at=now,
                           error=f"Print did not run (printer went to {state or 'unknown'})")
@@ -176,6 +204,54 @@ class Manager:
             db.update_printer(job["printer_id"], bed_clear=0)
         rt["seen_active"] = False
         log.info("job %s finished on printer with state %s", job["id"], state)
+
+    # ---- previews ---------------------------------------------------------
+
+    @staticmethod
+    def _queue_thumb(pid: int, name: str) -> str | None:
+        """Thumbnail of the queue job this printer is (or was last) printing, if names match."""
+        job = db.one("SELECT * FROM jobs WHERE printer_id=? AND started_at IS NOT NULL"
+                     " ORDER BY started_at DESC LIMIT 1", (pid,))
+        if job and job["has_thumb"] and task_name(job) == name:
+            return f"/thumbs/{job['id']}.png"
+        return None
+
+    def _maybe_fetch_preview(self, p: dict, client: BambuPrinter, rt: dict, state: str):
+        name = client.state.get("subtask_name") or ""
+        if state not in JOB_STATES or not name or rt.get("preview_key") == name:
+            return
+        rt["preview_key"], rt["preview_url"] = name, None  # one attempt per print
+        if self._queue_thumb(p["id"], name):
+            return
+        gcode_file = client.state.get("gcode_file") or ""
+        threading.Thread(target=self._fetch_preview, args=(p, rt, name, gcode_file),
+                         name=f"preview-{p['id']}", daemon=True).start()
+
+    def _fetch_preview(self, p: dict, rt: dict, name: str, gcode_file: str):
+        """Prints started outside quilt3d (e.g. from Bambu Studio): pull the job file
+        off the printer and take its plate thumbnail."""
+        tmp = THUMB_DIR / f".printer-{p['id']}.3mf"
+        try:
+            remote = download_job_file(p["ip"], p["access_code"], name, gcode_file, tmp)
+            if not remote:
+                log.info("%s: no file on the printer matching '%s', no preview", p["name"], name)
+                return
+            m = re.search(r"plate_(\d+)", gcode_file)
+            with zipfile.ZipFile(tmp) as z:
+                names = z.namelist()
+                want = f"Metadata/plate_{m.group(1)}.png" if m else ""
+                pngs = sorted(n for n in names if re.fullmatch(r"Metadata/plate_\d+\.png", n))
+                pick = want if want in names else (pngs[0] if pngs else None)
+                if not pick:
+                    return
+                (THUMB_DIR / f"printer-{p['id']}.png").write_bytes(z.read(pick))
+            if rt.get("preview_key") == name:
+                rt["preview_url"] = f"/thumbs/printer/{p['id']}.png?v={int(time.time())}"
+            log.info("%s: got preview for '%s' from %s", p["name"], name, remote)
+        except Exception as e:
+            log.warning("%s: couldn't fetch preview for '%s': %s", p["name"], name, e)
+        finally:
+            tmp.unlink(missing_ok=True)
 
     def _next_job_for(self, p: dict) -> dict | None:
         for job in db.list_jobs(("queued",)):
@@ -259,6 +335,14 @@ class Manager:
                     "type": t.get("tray_type", ""), "color": "#" + (t.get("tray_color") or "")[:6]
                     if t.get("tray_color") else "",
                 })
+        name = s.get("subtask_name") or ""
+        thumb = None
+        if current and current["has_thumb"]:
+            thumb = f"/thumbs/{current['id']}.png"
+        elif state in JOB_STATES and name:
+            thumb = self._queue_thumb(p["id"], name) or (
+                rt.get("preview_url") if rt.get("preview_key") == name else None)
+        err = s.get("print_error") or 0
         if not p["enabled"]:
             label = "Disabled"
         elif not online:
@@ -290,8 +374,10 @@ class Manager:
             "chamber": s.get("chamber_temper"),
             "speed": SPEEDS.get(s.get("spd_lvl")),
             "wifi": s.get("wifi_signal"),
-            "print_error": s.get("print_error") or 0,
+            "thumb": thumb,
+            "print_error": f"{err >> 16:04X}_{err & 0xFFFF:04X}" if err else "",
             "hms_count": len(s.get("hms") or []),
+            "hms": hms_entries(s.get("hms"), p["serial"]),
             "trays": trays,
             "upload_progress": rt.get("upload_progress"),
             "job_id": current["id"] if current else None,

@@ -1,55 +1,56 @@
 {% extends "base.html" %}
+{% block status %}<span class="live" id="live"><i></i><span>Connecting…</span></span>{% endblock %}
 {% block content %}
-<section>
-  <div class="section-head">
-    <h2>Printers</h2>
-    <span class="muted" id="updated"></span>
-  </div>
-  <div id="printers" class="printer-grid">
-    {% if not printers %}<p class="muted">No printers yet. An admin can add them from the <a href="/admin">admin dashboard</a>.</p>{% endif %}
-  </div>
-</section>
+<div class="summary" id="summary"></div>
+
+<div class="printers" id="printers">
+  {% if not printers %}
+  <div class="panel empty">No printers yet. An admin can add them from the <a href="/admin">admin dashboard</a>.</div>
+  {% endif %}
+</div>
 
 <section>
-  <div class="section-head">
-    <h2>Schedule</h2>
-    <span class="muted">Estimated, assumes beds get cleared promptly</span>
-  </div>
-  <div id="timeline" class="card timeline"></div>
+  <div class="head"><h2>Schedule</h2><span>Estimated, assuming beds get cleared promptly</span></div>
+  <div class="panel timeline" id="timeline"></div>
 </section>
 
-<div class="two-col">
+<section class="lower">
   <section>
-    <div class="section-head"><h2>Queue</h2><span class="muted" id="queue-count"></span></div>
-    <div id="queue" class="card list"></div>
+    <div class="head"><h2>Queue</h2><span id="queue-count"></span></div>
+    <div id="queue"></div>
   </section>
 
-  <section>
-    <div class="section-head"><h2>Add a print</h2></div>
-    <form id="upload" class="card stack">
-      <label>Sliced file (.gcode.3mf)
-        <input type="file" name="file" accept=".3mf" required>
+  <div class="side">
+    <form class="panel add" id="upload">
+      <h2>Add a print</h2>
+      <label class="drop" id="drop">
+        <input type="file" name="file" accept=".3mf">
+        <b id="drop-name">Drop a .gcode.3mf here</b>
+        <span id="drop-hint">or click to choose a file</span>
       </label>
-      <label>Your name
+      <label class="field"><span>Your name</span>
         <input type="text" name="uploader" maxlength="60" placeholder="So people know whose print it is">
       </label>
-      <label>Printer
+      <label class="field"><span>Printer</span>
         <select name="target_printer">
           <option value="">Any compatible printer</option>
           {% for p in printers %}<option value="{{ p.id }}">{{ p.name }}</option>{% endfor %}
         </select>
       </label>
-      <p class="muted small">In Bambu Studio / OrcaSlicer: slice, then <em>Export plate sliced file</em>. Max {{ max_mb }} MB.</p>
-      <button class="primary" type="submit">Add to queue</button>
-      <div class="progress hidden" id="upload-progress"><div></div></div>
-      <p id="upload-msg" class="small"></p>
+      <div class="progress hidden" id="upload-progress"><i></i></div>
+      <button class="btn primary go" type="submit">Add to queue</button>
+      <ol class="how">
+        <li>Slice in <b>Bambu Studio</b> or <b>OrcaSlicer</b>.</li>
+        <li><b>File → Export → Export plate sliced file</b>.</li>
+        <li>Drop it here. Max {{ max_mb }} MB.</li>
+      </ol>
     </form>
-  </section>
-</div>
 
-<section>
-  <div class="section-head"><h2>Recently finished</h2></div>
-  <div id="history" class="card list"></div>
+    <section class="past">
+      <div class="head"><h2>Recently finished</h2></div>
+      <div id="history"></div>
+    </section>
+  </div>
 </section>
 {% endblock %}
 {% block scripts %}<script src="/static/app.js"></script>{% endblock %}

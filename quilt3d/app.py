@@ -64,8 +64,14 @@ def index(request: Request):
 
 
 @app.get("/api/state")
-def api_state():
-    return manager.snapshot()
+def api_state(request: Request):
+    snap = manager.snapshot()
+    admin = is_admin(request)
+    snap["is_admin"] = admin
+    if not admin:
+        for p in snap["printers"]:
+            p["hms"] = []  # public only sees the count
+    return snap
 
 
 @app.post("/api/printers/{pid}/clear-bed")
@@ -139,6 +145,14 @@ def api_upload(
         ids.append(jid)
     manager.poke()
     return {"ok": True, "job_ids": ids}
+
+
+@app.get("/thumbs/printer/{pid}.png")
+def printer_thumb(pid: int):
+    path = THUMB_DIR / f"printer-{pid}.png"
+    if not path.exists():
+        raise HTTPException(404)
+    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "max-age=60"})
 
 
 @app.get("/thumbs/{jid}.png")

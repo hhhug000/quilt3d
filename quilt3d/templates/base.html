@@ -4,22 +4,34 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}quilt3d{% endblock %}</title>
+  <link rel="preload" href="/static/fonts/barlow-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/static/fonts/barlow-condensed-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-  <header class="topbar">
-    <a class="brand" href="/">quilt<span>3d</span></a>
+  <header class="top wrap">
+    <a class="brand" href="/">quilt<b>3d</b></a>
+    {% block status %}{% endblock %}
     <nav>
-      <a href="/">Printers</a>
-      <a href="/admin">Admin</a>
+      <a href="/" {% if request.url.path == '/' %}class="here"{% endif %}>Printers</a>
+      <a href="/admin" {% if request.url.path.startswith('/admin') %}class="here"{% endif %}>Admin</a>
       {% if request.session.get('admin') %}
-      <form method="post" action="/admin/logout" class="inline"><button class="link">Log out</button></form>
+      <form method="post" action="/admin/logout"><button>Log out</button></form>
       {% endif %}
     </nav>
+    <div class="clock" id="clock"></div>
   </header>
-  <main>
+  <main class="wrap">
     {% block content %}{% endblock %}
   </main>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <script>
+    (function tick() {
+      const el = document.getElementById("clock");
+      if (el) el.textContent = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      setTimeout(tick, 1000 * (60 - new Date().getSeconds()));
+    })();
+  </script>
   {% block scripts %}{% endblock %}
 </body>
 </html>
