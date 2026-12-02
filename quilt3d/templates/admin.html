@@ -56,7 +56,7 @@
 
   <div class="card">
     <h3>Add printer</h3>
-    <p class="muted small">Enable <em>LAN Only Mode</em> on the printer (Settings → Network). The IP and access code are shown there; the serial number is under Settings → Device.</p>
+    <p class="muted small">Enable <em>LAN Only Mode</em> and <em>Developer Mode</em> on the printer (Settings → Network); without Developer Mode, newer firmware ignores print commands from other apps. The IP and access code are shown there; the serial number is under Settings → Device.</p>
     <form method="post" action="/admin/printers" class="grid-form">
       <label>Name <input name="name" placeholder="e.g. P1S #1" required></label>
       <label>IP address <input name="ip" placeholder="192.168.1.50" required></label>

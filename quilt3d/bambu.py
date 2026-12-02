@@ -156,6 +156,7 @@ class BambuPrinter:
             "param": f"Metadata/plate_{plate}.gcode",
             "url": f"file:///sdcard/{remote_name}",
             "subtask_name": task_name,
+            "file": remote_name,
             "project_id": "0",
             "profile_id": "0",
             "task_id": "0",
@@ -164,6 +165,7 @@ class BambuPrinter:
             "bed_type": "auto",
             "timelapse": False,
             "bed_leveling": True,
+            "bed_levelling": True,
             "flow_cali": True,
             "vibration_cali": True,
             "layer_inspect": True,
@@ -208,7 +210,6 @@ class _ImplicitFTPS(ftplib.FTP_TLS):
         return conn, size
 
     def storbinary(self, cmd, fp, blocksize=65536, callback=None, rest=None):
-        # Same as ftplib's, minus conn.unwrap(), which hangs on Bambu firmware.
         self.voidcmd("TYPE I")
         conn = self.transfercmd(cmd, rest)
         try:
@@ -217,6 +218,14 @@ class _ImplicitFTPS(ftplib.FTP_TLS):
                 if callback:
                     callback(buf)
         finally:
+            # Newer printers (P2S, H2) need a clean TLS shutdown or they reject the
+            # upload with "426 Failure reading network stream"; some older firmware
+            # stalls on it instead, hence the timeout.
+            try:
+                conn.settimeout(10)
+                conn.unwrap()
+            except (OSError, ValueError):
+                pass
             conn.close()
         return self.voidresp()
 
