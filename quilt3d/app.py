@@ -136,7 +136,7 @@ def api_upload(
         jid = db.add_job(
             original_name=name if len(plates) == 1 else f"{name} (plate {pl.index})",
             stored_name=stored,
-            uploader=uploader.strip()[:60],
+            uploader=uploader.strip()[:120],
             target_printer=target,
             plate=pl.index,
             printer_model=pl.printer_model,
@@ -215,7 +215,7 @@ def api_cancel(request: Request, jid: int, body: dict = Body(default={})):
         db.remove_job(job)  # never made it into the queue: no trace needed
     elif job["status"] == "queued":
         db.update_job(jid, status="cancelled", finished_at=time.time())
-    elif err := manager.cancel_job(job, "an admin" if is_admin(request) else (job["uploader"] or "the uploader")):
+    elif err := manager.cancel_job(job, "an admin" if is_admin(request) else "the uploader"):
         raise HTTPException(409, err)
     manager.poke()
     return {"ok": True}

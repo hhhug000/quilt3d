@@ -143,7 +143,7 @@ function renderBody(el, p) {
   } else if (p.active) {
     const eta = state.now + (p.remaining_min || 0) * 60;
     main = `<div class="jobline"><div class="t" title="${esc(p.file)}">${esc(p.file || "Unnamed print")}</div>
-        <div class="m">${job && job.uploader ? `Queued by ${esc(job.uploader)}` : ""}
+        <div class="m">${job && job.uploader ? esc(job.uploader) : ""}
           ${job && mine(job) ? `<button class="linkbtn" data-stop="${job.id}">Cancel print</button>` : ""}</div></div>
       <div class="timing">
         <div class="big">${bigDuration((p.remaining_min || 0) * 60)}<small> left</small></div>
@@ -616,6 +616,7 @@ form.addEventListener("submit", (ev) => {
     for (const id of data.job_ids) tokens[id] = data.token;
     saveTokens();
     fileInput.value = "";
+    form.uploader.value = "";
     showFile();
     // Nothing is queued yet: pick the printer and filament, then confirm.
     drafts = data.jobs.slice();
@@ -627,11 +628,8 @@ form.addEventListener("submit", (ev) => {
   bar.firstElementChild.style.width = "0";
   btn.disabled = true;
   btn.textContent = "Uploading…";
-  const name = form.uploader.value.trim();
-  if (name) localStorage.setItem("quilt3d-name", name);
   xhr.send(new FormData(form));
 });
 
-form.uploader.value = localStorage.getItem("quilt3d-name") || "";
 refresh();
 setInterval(refresh, POLL_MS);
