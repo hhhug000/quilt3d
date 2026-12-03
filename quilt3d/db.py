@@ -259,10 +259,11 @@ def move_job(jid: int, direction: int):
 
 # ---- users ----------------------------------------------------------------
 
-def create_user(display_name: str, email: str | None = None, is_admin: bool = False) -> int:
+def create_user(display_name: str, email: str | None = None, is_admin: bool = False,
+                can_print: bool = True) -> int:
     return execute(
-        "INSERT INTO users(display_name, email, is_admin, created_at) VALUES (?,?,?,?)",
-        (display_name, email, int(is_admin), time.time()),
+        "INSERT INTO users(display_name, email, is_admin, can_print, created_at) VALUES (?,?,?,?,?)",
+        (display_name, email, int(is_admin), int(can_print), time.time()),
     )
 
 

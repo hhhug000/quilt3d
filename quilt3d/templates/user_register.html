@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}Sign up · quilt3d{% endblock %}
+{% block content %}
+<form method="post" action="/register" class="panel login">
+  <div class="login-logo">
+    <span class="material-symbols-rounded">person_add</span>
+  </div>
+  <div>
+    <h1>Create an account</h1>
+    <p class="muted" style="margin-top:4px;font-size:14px">quilt3d print management</p>
+  </div>
+  {% if error %}<p class="flash error">{{ error }}</p>{% endif %}
+  <label class="field"><span>Display name</span>
+    <input type="text" name="display_name" autofocus required autocomplete="name">
+  </label>
+  <label class="field"><span>Username</span>
+    <input type="text" name="username" required autocomplete="username">
+  </label>
+  <label class="field"><span>Password</span>
+    <input type="password" name="password" required minlength="8" autocomplete="new-password">
+    <small class="muted">At least 8 characters</small>
+  </label>
+  <button class="btn primary go">Create account</button>
+  <p class="muted">Already have an account? <a href="/login">Log in</a></p>
+</form>
+{% endblock %}

@@ -332,15 +332,52 @@ def thumb(jid: int):
 def user_login_form(request: Request):
     if current_user(request):
         return RedirectResponse("/", status_code=303)
-    return tmpl(request, "user_login.html", error=None)
+    return tmpl(request, "user_login.html", error=None,
+                registration_enabled=db.get_setting("self_registration_enabled", "0") == "1")
 
 
 @app.post("/login")
 def user_login(request: Request, username: str = Form(...), password: str = Form(...)):
     user = auth.authenticate_password(username, password)
     if not user:
-        return tmpl(request, "user_login.html", status_code=401, error="Wrong username or password")
+        return tmpl(request, "user_login.html", status_code=401, error="Wrong username or password",
+                    registration_enabled=db.get_setting("self_registration_enabled", "0") == "1")
     request.session["user_id"] = user["id"]
+    return RedirectResponse("/", status_code=303)
+
+
+@app.get("/register")
+def user_register_form(request: Request):
+    if db.get_setting("self_registration_enabled", "0") != "1":
+        raise HTTPException(404)
+    if current_user(request):
+        return RedirectResponse("/", status_code=303)
+    return tmpl(request, "user_register.html", error=None)
+
+
+@app.post("/register")
+def user_register(request: Request, display_name: str = Form(...), username: str = Form(...),
+                  password: str = Form(...)):
+    if db.get_setting("self_registration_enabled", "0") != "1":
+        raise HTTPException(404)
+    if current_user(request):
+        return RedirectResponse("/", status_code=303)
+    display_name, username = display_name.strip(), username.strip().lower()
+    if not (display_name and username and password):
+        return tmpl(request, "user_register.html", status_code=400, error="All fields are required")
+    if len(password) < 8:
+        return tmpl(request, "user_register.html", status_code=400,
+                    error="Password must be at least 8 characters")
+    if db.get_credential("password", username):
+        return tmpl(request, "user_register.html", status_code=409,
+                    error=f"Username '{username}' is already taken")
+
+    can_print = db.get_setting("registration_default_can_print", "0") == "1"
+    uid = db.create_user(display_name, can_print=can_print)
+    db.add_credential(uid, "password", username, auth.hash_password(password))
+    default_printers = json.loads(db.get_setting("registration_default_printer_ids", "[]"))
+    db.set_user_printer_access(uid, default_printers)
+    request.session["user_id"] = uid
     return RedirectResponse("/", status_code=303)
 
 
@@ -389,6 +426,11 @@ def admin(request: Request):
         settings={
             "require_login_to_print": db.get_setting("require_login_to_print", "0") == "1",
             "users_cancel_own_only": db.get_setting("users_cancel_own_only", "1") == "1",
+            "self_registration_enabled": db.get_setting("self_registration_enabled", "0") == "1",
+            "registration_default_can_print": db.get_setting("registration_default_can_print", "0") == "1",
+            "registration_default_printer_ids": json.loads(
+                db.get_setting("registration_default_printer_ids", "[]")
+            ),
         },
     )
 
@@ -448,7 +490,15 @@ def delete_printer(request: Request, pid: int):
     require_admin(request)
     manager.disconnect(pid)
     db.delete_printer(pid)
-    flash(request, "Printer removed.")
+    default_printers = json.loads(db.get_setting("registration_default_printer_ids", "[]"))
+    message = "Printer removed."
+    if pid in default_printers:
+        default_printers.remove(pid)
+        db.set_setting("registration_default_printer_ids", json.dumps(default_printers))
+        if not default_printers and db.get_setting("registration_default_can_print", "0") == "1":
+            db.set_setting("registration_default_can_print", "0")
+            message = "Printer removed. Default printing for new accounts was turned off because no default printers remain."
+    flash(request, message)
     return back()
 
 
@@ -593,10 +643,21 @@ def admin_set_user_printers(request: Request, uid: int, printer_ids: list[int] =
 
 @app.post("/admin/settings")
 def admin_save_settings(request: Request, require_login_to_print: str = Form(""),
-                        users_cancel_own_only: str = Form("")):
+                        users_cancel_own_only: str = Form(""),
+                        self_registration_enabled: str = Form(""),
+                        registration_default_can_print: str = Form(""),
+                        registration_default_printer_ids: list[int] = Form(default=[])):
     require_admin(request)
+    configured_printers = {p["id"] for p in db.list_printers()}
+    if any(pid not in configured_printers for pid in registration_default_printer_ids):
+        flash(request, "Choose only configured printers for new accounts.", "error")
+        return back()
     db.set_setting("require_login_to_print", "1" if require_login_to_print else "0")
     db.set_setting("users_cancel_own_only", "1" if users_cancel_own_only else "0")
+    db.set_setting("self_registration_enabled", "1" if self_registration_enabled else "0")
+    db.set_setting("registration_default_can_print", "1" if registration_default_can_print else "0")
+    db.set_setting("registration_default_printer_ids",
+                   json.dumps(sorted(set(registration_default_printer_ids))))
     flash(request, "Settings saved.")
     return back()
 

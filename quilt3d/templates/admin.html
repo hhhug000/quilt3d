@@ -40,6 +40,26 @@
           <input type="checkbox" name="users_cancel_own_only" value="1" {% if settings.users_cancel_own_only %}checked{% endif %}>
           Restrict users to canceling only their own prints (admins can cancel any print)
         </label>
+        <label class="check">
+          <input type="checkbox" name="self_registration_enabled" value="1" {% if settings.self_registration_enabled %}checked{% endif %}>
+          Allow users to create their own accounts
+        </label>
+        <label class="check">
+          <input type="checkbox" name="registration_default_can_print" value="1" {% if settings.registration_default_can_print %}checked{% endif %}>
+          New accounts can print by default
+        </label>
+      </div>
+      <div>
+        <p class="hint">Default printer access for new accounts. Leave all unchecked to allow every printer. Users without printing privileges can't print regardless.</p>
+        <div class="checks">
+          {% for p in printers %}
+          <label class="check">
+            <input type="checkbox" name="registration_default_printer_ids" value="{{ p.id }}"
+                   {% if p.id in settings.registration_default_printer_ids %}checked{% endif %}>
+            {{ p.name }}{% if not p.enabled %} (disabled){% endif %}
+          </label>
+          {% endfor %}
+        </div>
       </div>
       <div><button class="btn primary">Save settings</button></div>
     </form>

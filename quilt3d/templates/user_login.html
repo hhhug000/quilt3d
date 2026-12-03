@@ -17,5 +17,8 @@
     <input type="password" name="password" required autocomplete="current-password">
   </label>
   <button class="btn primary go">Log in</button>
+  {% if registration_enabled %}
+  <p class="muted">Need an account? <a href="/register">Sign up</a></p>
+  {% endif %}
 </form>
 {% endblock %}
