@@ -129,9 +129,12 @@ class Camera:
     def _run_rtsp(self):
         if not ffmpeg_available():
             raise RuntimeError("ffmpeg isn't installed, so this printer's camera can't be shown")
-        relay = _TLSRelay(self.ip, 322)
-        url = f"rtsp://bblp:{self.access_code}@127.0.0.1:{relay.port}/streaming/live/1"
-        cmd = ["ffmpeg", "-nostdin", "-loglevel", "error", "-rtsp_transport", "tcp", "-i", url,
+        # ffmpeg talks RTSPS itself. The printer's certificate is self-signed, so don't
+        # verify it (newer ffmpeg does by default). Going through a local relay instead
+        # doesn't work: the P2S redirects to its own rtsps:// address.
+        url = f"rtsps://bblp:{self.access_code}@{self.ip}:322/streaming/live/1"
+        cmd = ["ffmpeg", "-nostdin", "-loglevel", "error", "-tls_verify", "0", "-rtsp_transport", "tcp",
+               "-timeout", "10000000", "-i", url,
                "-an", "-vf", "fps=5,scale=960:-2", "-q:v", "7", "-f", "mjpeg", "pipe:1"]
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
@@ -152,7 +155,6 @@ class Camera:
                     buf = b""
         finally:
             proc.terminate()
-            relay.close()
             try:
                 err = proc.communicate(timeout=3)[1].decode(errors="replace").strip()
             except subprocess.TimeoutExpired:
@@ -160,12 +162,12 @@ class Camera:
                 err = ""
         if self._idle():
             return
-        if relay.error:
-            raise ConnectionError(relay.error + ". Is LAN Mode Liveview on?")
         if "401" in err or "Unauthorized" in err:
             raise ConnectionError("The printer refused the access code. It changes when LAN mode is toggled, so re-enter it in admin")
+        if "refused" in err or "timed out" in err.lower() or "No route" in err:
+            raise ConnectionError("Can't reach the camera on port 322. Is LAN Mode Liveview on?")
         if err:
-            raise ConnectionError(err.splitlines()[-1][:200] + ". Is LAN Mode Liveview on?")
+            raise ConnectionError(err.splitlines()[-1][:200])
         raise ConnectionError("The camera stream ended")
 
 
@@ -177,60 +179,3 @@ def _recv_exact(s, n: int) -> bytes:
             raise ConnectionError("camera connection closed")
         buf += chunk
     return bytes(buf)
-
-
-class _TLSRelay:
-    """Local plain-TCP port forwarding to the printer over TLS without checking its
-    self-signed certificate, which many ffmpeg builds refuse for rtsps://."""
-
-    def __init__(self, host: str, port: int):
-        self.host, self.remote_port = host, port
-        self.sock = socket.socket()
-        self.sock.bind(("127.0.0.1", 0))
-        self.sock.listen(2)
-        self.port = self.sock.getsockname()[1]
-        self._closed = False
-        self.error = ""
-        threading.Thread(target=self._accept, daemon=True).start()
-
-    def close(self):
-        self._closed = True
-        try:
-            self.sock.close()
-        except OSError:
-            pass
-
-    def _accept(self):
-        while not self._closed:
-            try:
-                client, _ = self.sock.accept()
-            except OSError:
-                return
-            threading.Thread(target=self._handle, args=(client,), daemon=True).start()
-
-    def _handle(self, client):
-        try:
-            raw = socket.create_connection((self.host, self.remote_port), timeout=10)
-            remote = _insecure_ctx().wrap_socket(raw, server_hostname=self.host)
-            remote.settimeout(None)
-        except OSError as e:
-            log.info("camera relay can't reach %s: %s", self.host, e)
-            self.error = f"Can't reach the camera on port {self.remote_port} ({e.__class__.__name__})"
-            client.close()
-            return
-        threading.Thread(target=_pipe, args=(remote, client), daemon=True).start()
-        _pipe(client, remote)
-
-
-def _pipe(src, dst):
-    try:
-        while data := src.recv(65536):
-            dst.sendall(data)
-    except OSError:
-        pass
-    finally:
-        for s in (src, dst):
-            try:
-                s.close()
-            except OSError:
-                pass
