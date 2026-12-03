@@ -228,7 +228,7 @@ function renderBody(el, p) {
     </div>` : "";
 
   const ams = p.online && p.trays.length ? `<div class="ams">${p.trays.map((t) => t.loaded
-    ? `<span class="tray">${sw(t.color)}${esc(t.label)} <small>${esc(t.type)}</small></span>`
+    ? `<span class="tray">${sw(t.color)}${esc(t.label)} <small>${esc(t.type)}</small>${gramsTag(t)}</span>`
     : `<span class="tray none"><span class="sw"></span>${esc(t.label)}</span>`).join("")}</div>` : "";
 
   const alerts = [];
@@ -439,8 +439,16 @@ function openJobDialog(j, isDraft = false) {
   dlg.showModal();
 }
 
+// Grams left on a slot's spool, if known. Red when it's less than `need` (or under 50 g).
+function gramsTag(t, need = 0) {
+  if (t.grams_left == null) return "";
+  const short = need ? t.grams_left < need : t.grams_left < 50;
+  return ` <small class="grams${short ? " low" : ""}"${short && need ? ` title="Only ${t.grams_left} g left; this print needs ${Math.ceil(need)} g"` : ""}>${t.grams_left} g</small>`;
+}
+
 function renderPicks() {
   const j = dlgJob, box = $("#ams-fils");
+  const allowedIds = state.allowed_printer_ids;  // null = every printer
   const p = printerById(Number($("#ams-printer").value));
   const filHead = (f) => `<div class="fil-head">${sw(f.color)}${esc(f.type)}${f.used_g ? ` <span>${f.used_g.toFixed(1)} g</span>` : ""}</div>`;
   if (!j.filaments.length) {
@@ -459,7 +467,7 @@ function renderPicks() {
         return `<div class="anyrow"><span class="pname">${esc(q.name)}${q.online ? "" : " <small>offline</small>"}</span><div class="picks">
           ${q.trays.map((t) => `<button type="button" class="pick${auto && auto.index === t.index ? " best" : ""}" data-any="${q.id}" data-fil="${f.id}" data-val="${t.index}"
             ${t.loaded ? "" : "disabled"} title="${auto && auto.index === t.index ? "Automatic match" : ""}">${t.loaded
-            ? `${sw(t.color)}${esc(t.label)} <small${baseType(t.type) !== baseType(f.type) ? ` class="warn"` : ""}>${esc(t.type)}</small>`
+            ? `${sw(t.color)}${esc(t.label)} <small${baseType(t.type) !== baseType(f.type) ? ` class="warn"` : ""}>${esc(t.type)}</small>${gramsTag(t, f.used_g)}`
             : `<span class="sw"></span>${esc(t.label)} <small>empty</small>`}</button>`).join("")}
           </div></div>`;
       }).join("") || `<p class="dlg-note">No printer that can run this has filament loaded in an AMS.</p>`}</div>`).join("");
@@ -479,7 +487,7 @@ function renderPicks() {
     return `<div class="fil">${filHead(f)}<div class="picks">
         ${btn("auto", auto ? `Auto <small>→ ${esc(auto.label)}</small>` : `Auto <small class="warn">no ${esc(f.type)} loaded</small>`)}
         ${p.trays.map((t) => btn(t.index, t.loaded
-          ? `${sw(t.color)}${esc(t.label)} <small${baseType(t.type) !== baseType(f.type) ? ` class="warn" title="Different material"` : ""}>${esc(t.type)}</small>`
+          ? `${sw(t.color)}${esc(t.label)} <small${baseType(t.type) !== baseType(f.type) ? ` class="warn" title="Different material"` : ""}>${esc(t.type)}</small>${gramsTag(t, f.used_g)}`
           : `<span class="sw"></span>${esc(t.label)} <small>empty</small>`, !t.loaded)).join("")}
         ${j.filaments.length === 1 ? btn("ext", "External spool") : ""}
       </div></div>`;
@@ -559,21 +567,24 @@ dlg.addEventListener("close", () => {
 
 // ---- main loop -------------------------------------------------------------
 
+// This script also runs on the upload page, which has only the upload form and dialog:
+// each part draws itself only if its element is on the page.
 function render() {
   const printers = state.printers.filter((p) => p.enabled);
-  renderStats(printers);
-  renderPrinters(printers);
-  renderTimeline(printers);
+  if ($("#stats")) renderStats(printers);
+  if ($("#printers")) renderPrinters(printers);
+  if ($("#timeline")) renderTimeline(printers);
   const queued = state.queue.filter((j) => j.status === "queued").length;
-  $("#queue-count").textContent = queued ? `${queued} waiting` : "";
-  setHTML($("#queue"), state.queue.map(queueRow).join("")
+  if ($("#queue-count")) $("#queue-count").textContent = queued ? `${queued} waiting` : "";
+  if ($("#queue")) setHTML($("#queue"), state.queue.map(queueRow).join("")
     || `<div class="empty-state"><b>Nothing queued</b>Add a print to get started.</div>`);
-  setHTML($("#history"), state.history.slice(0, 8).map(historyRow).join("")
+  if ($("#history")) setHTML($("#history"), state.history.slice(0, 8).map(historyRow).join("")
     || `<div class="empty-state">Nothing yet.</div>`);
 }
 
 function setLive(ok) {
   const el = $("#live");
+  if (!el) return;
   el.className = `live ${ok ? "on" : "off"}`;
   el.lastElementChild.textContent = ok ? "Live" : "Reconnecting…";
 }
@@ -591,7 +602,7 @@ async function refresh() {
 }
 
 // Stop camera streams while the tab is in the background.
-document.addEventListener("visibilitychange", () => { if (state) renderPrinters(state.printers.filter((p) => p.enabled)); });
+document.addEventListener("visibilitychange", () => { if (state && $("#printers")) renderPrinters(state.printers.filter((p) => p.enabled)); });
 
 document.addEventListener("click", async (ev) => {
   const edit = ev.target.closest("[data-edit]");
