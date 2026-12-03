@@ -23,6 +23,14 @@ log = logging.getLogger(__name__)
 
 JPEG_STREAM_MODELS = {"C11", "C12", "N1", "N2S"}   # P1P, P1S, A1 mini, A1
 IDLE_STOP_SECONDS = 15
+# The P2S's camera server sometimes stops sending to a connection that's been open a
+# while, but a fresh connection starts at once. Reconnect when frames stop arriving.
+STALL_SECONDS = 4
+CONNECT_GRACE_SECONDS = 15
+
+
+class _Stalled(Exception):
+    pass
 
 
 def _insecure_ctx() -> ssl.SSLContext:
@@ -100,6 +108,9 @@ class Camera:
             while not self._idle():
                 try:
                     target()
+                except _Stalled:
+                    log.info("camera %s: stream stalled, reconnecting", self.ip)
+                    continue
                 except Exception as e:  # network errors, bad auth, printer asleep...
                     self.error = str(e) or e.__class__.__name__
                     log.info("camera %s: %s", self.ip, self.error)
@@ -141,6 +152,20 @@ class Camera:
                "-timeout", "10000000", "-i", url,
                "-an", "-vf", "fps=5,scale=960:-2", "-q:v", "7", "-f", "mjpeg", "pipe:1"]
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        started = time.time()
+        last = [started]
+        stalled = threading.Event()
+
+        def watchdog():
+            while proc.poll() is None:
+                limit = STALL_SECONDS if last[0] > started else CONNECT_GRACE_SECONDS
+                if time.time() - last[0] > limit:
+                    stalled.set()
+                    proc.kill()
+                    return
+                time.sleep(0.5)
+
+        threading.Thread(target=watchdog, daemon=True, name=f"camera-watchdog-{self.ip}").start()
         try:
             buf = b""
             while not self._idle():
@@ -154,6 +179,7 @@ class Camera:
                     if end < 0:
                         break
                     self._publish(buf[start:end + 2])
+                    last[0] = time.time()
                     buf = buf[end + 2:]
                 if len(buf) > 4_000_000:
                     buf = b""
@@ -166,6 +192,8 @@ class Camera:
                 err = ""
         if self._idle():
             return
+        if stalled.is_set():
+            raise _Stalled()
         if no_verify and "tls_verify" in err:
             Camera._tls_verify_unsupported = True
             log.info("this ffmpeg doesn't take -tls_verify; retrying without it")
