@@ -111,7 +111,10 @@ class Camera:
         """A1/P1 protocol: 80-byte auth packet, then [16-byte header][JPEG] frames."""
         auth = struct.pack("<IIII", 0x40, 0x3000, 0, 0)
         auth += b"bblp".ljust(32, b"\0") + self.access_code.encode().ljust(32, b"\0")
-        raw = socket.create_connection((self.ip, 6000), timeout=10)
+        try:
+            raw = socket.create_connection((self.ip, 6000), timeout=10)
+        except OSError as e:
+            raise ConnectionError(f"Can't reach the camera on port 6000 ({e.__class__.__name__})") from e
         with _insecure_ctx().wrap_socket(raw, server_hostname=self.ip) as s:
             s.sendall(auth)
             while not self._idle():
@@ -155,8 +158,15 @@ class Camera:
             except subprocess.TimeoutExpired:
                 proc.kill()
                 err = ""
-        if err and not self._idle():
-            raise ConnectionError(err.splitlines()[-1][:200] + " (is LAN Mode Liveview on?)")
+        if self._idle():
+            return
+        if relay.error:
+            raise ConnectionError(relay.error + ". Is LAN Mode Liveview on?")
+        if "401" in err or "Unauthorized" in err:
+            raise ConnectionError("The printer refused the access code. It changes when LAN mode is toggled, so re-enter it in admin")
+        if err:
+            raise ConnectionError(err.splitlines()[-1][:200] + ". Is LAN Mode Liveview on?")
+        raise ConnectionError("The camera stream ended")
 
 
 def _recv_exact(s, n: int) -> bytes:
@@ -180,6 +190,7 @@ class _TLSRelay:
         self.sock.listen(2)
         self.port = self.sock.getsockname()[1]
         self._closed = False
+        self.error = ""
         threading.Thread(target=self._accept, daemon=True).start()
 
     def close(self):
@@ -204,6 +215,7 @@ class _TLSRelay:
             remote.settimeout(None)
         except OSError as e:
             log.info("camera relay can't reach %s: %s", self.host, e)
+            self.error = f"Can't reach the camera on port {self.remote_port} ({e.__class__.__name__})"
             client.close()
             return
         threading.Thread(target=_pipe, args=(remote, client), daemon=True).start()

@@ -428,6 +428,16 @@ class Manager:
         trays = ams.trays(s)
         kind = kind_for(p["model"]) if p["camera"] else None
         has_camera = bool(kind) and (kind == "jpeg" or ffmpeg_available())
+        # Why the camera isn't showing, in words people can act on.
+        camera_note = ""
+        cam = self.cameras.get(p["id"])
+        if kind == "rtsp" and not ffmpeg_available():
+            camera_note = "ffmpeg isn't installed on the server, so this camera can't be shown"
+        elif kind == "rtsp" and (s.get("ipcam") or {}).get("rtsp_url") == "disable":
+            has_camera = False
+            camera_note = "Turn on LAN Mode Liveview on the printer to see the camera"
+        elif cam and cam.error and not cam.live():
+            camera_note = cam.error
         name = s.get("subtask_name") or ""
         thumb = None
         if current and current["has_thumb"]:
@@ -492,7 +502,8 @@ class Manager:
             "wifi": s.get("wifi_signal"),
             "thumb": thumb,
             "camera": f"/api/printers/{p['id']}/camera.mjpg" if has_camera and online else None,
-            "camera_live": bool(has_camera and self.cameras.get(p["id"]) and self.cameras[p["id"]].live()),
+            "camera_live": bool(has_camera and cam and cam.live()),
+            "camera_note": camera_note if online and p["camera"] else "",
             "use_ams": bool(p["use_ams"]),
             "print_error": err_code,
             "print_error_text": errors.describe_error(err_code) if err else "",

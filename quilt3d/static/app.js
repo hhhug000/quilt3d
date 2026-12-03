@@ -118,12 +118,13 @@ function renderOverlay(el, p) {
         ${p.issues.map((x) => `<p><span>${esc(x.severity)}</span>${esc(x.text)}</p>`).join("")}</div></button>` : ""}
       ${p.camera_live ? `<span class="livebadge">LIVE</span>` : ""}</div>
     ${p.camera_live && thumb ? `<div class="inset"><img src="${esc(thumb)}" alt=""></div>` : ""}
+    ${p.camera_note && !p.camera_live ? `<span class="camnote" title="${esc(p.camera_note)}"><span class="material-symbols-rounded" aria-hidden="true">videocam_off</span><span>${esc(p.camera_note)}</span></span>` : ""}
     ${showPct ? `<span class="pct">${pct}%</span><div class="bar"><i style="width:${pct}%"></i></div>` : ""}`);
 
   const icon = p.online
     ? `<span class="material-symbols-rounded" aria-hidden="true">inventory_2</span>`
     : `<span class="material-symbols-rounded" aria-hidden="true">power_settings_new</span>`;
-  const text = !p.online ? "Offline" : p.camera ? "Connecting to camera…" : p.active || p.needs_clear ? "No preview" : "Bed empty";
+  const text = !p.online ? "Offline" : p.camera_note ? (p.active || p.needs_clear ? "No preview" : "Bed empty") : p.camera ? "Connecting to camera…" : p.active || p.needs_clear ? "No preview" : "Bed empty";
   setHTML($(".fallback", el), thumb ? `<img src="${esc(thumb)}" alt="">` : `<div class="ph">${icon}${text}</div>`);
 }
 
