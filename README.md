@@ -82,6 +82,29 @@ Then open http://localhost:8000. The admin page is at `/admin`.
 
 </details>
 
+## User accounts and print limits
+
+Admins can enable self-registration in `/admin` → **Settings** and choose whether
+new accounts can print and which printers they can use by default. Printing
+privileges and printer access can also be changed for each account.
+
+Admins can create groups and assign users to one or more groups. Unset limits are
+unlimited. Limits from multiple groups combine strictly; a value set on the user
+overrides that limit from their groups. For numeric user limits, the admin form
+also offers an explicit unlimited override. User limits include:
+
+- Prints per day, counted when jobs are submitted using the server's local
+  calendar day.
+- Estimated print hours per day, week, or month, based on the sliced file.
+- Maximum filament grams per print.
+- Filament type allowlists or denylists.
+- Maximum outstanding jobs, including drafts, queued jobs, and active prints.
+
+Quota usage is kept separately from print history, so clearing history does not
+reset a user's current-period usage. Admins can choose how cancelled prints count
+in **Settings**: use the full estimate, scale by printer progress, use elapsed
+print time, or exclude cancelled prints.
+
 ## Adding a printer
 
 1. On the printer, go to **Settings → Network** and turn on **LAN Only Mode**

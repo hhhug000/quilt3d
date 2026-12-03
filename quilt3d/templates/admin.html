@@ -14,6 +14,75 @@
 {% macro state_class(v) -%}
 {%- if not v or not v.online %}s-off{% elif v.attention %}s-error{% elif v.active %}s-print{% elif v.state == "PAUSE" %}s-pause{% elif v.needs_clear and v.state == "FINISH" %}s-done{% else %}s-idle{% endif -%}
 {%- endmacro %}
+{% macro limit_fields(policy, user_override=false) -%}
+{% set prints = policy.get("prints_per_day") %}
+{% set hours = policy.get("print_hours") %}
+{% set grams = policy.get("max_grams_per_print") %}
+{% set queued = policy.get("max_queued_jobs") %}
+{% set filament = policy.get("filament", {}) %}
+<div class="form-grid">
+  <label class="field"><span>Prints per day</span>
+    <input type="number" min="0" step="1" name="prints_per_day"
+           value="{{ prints if prints is not none and prints != 'unlimited' else '' }}"
+           placeholder="{{ 'Inherit groups' if user_override else 'No limit' }}">
+  </label>
+  {% if user_override %}
+  <label class="check"><input type="checkbox" name="unlimited_prints_per_day" value="1" {% if prints == 'unlimited' %}checked{% endif %}> Override groups: unlimited prints</label>
+  {% endif %}
+
+  <label class="field"><span>Estimated print hours per period</span>
+    <input type="number" min="0" step="0.1" name="print_hours"
+           value="{{ hours.hours if hours is mapping else '' }}"
+           placeholder="{{ 'Inherit groups' if user_override else 'No limit' }}">
+  </label>
+  <label class="field"><span>Print hours period</span>
+    <select name="hours_period">
+      {% set selected_period = hours.period if hours is mapping else 'week' %}
+      {% for period in ['day', 'week', 'month'] %}
+      <option value="{{ period }}" {% if selected_period == period %}selected{% endif %}>{{ period|capitalize }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  {% if user_override %}
+  <label class="check"><input type="checkbox" name="unlimited_print_hours" value="1" {% if hours == 'unlimited' %}checked{% endif %}> Override groups: unlimited hours</label>
+  {% endif %}
+
+  <label class="field"><span>Maximum filament per print (g)</span>
+    <input type="number" min="0" step="0.1" name="max_grams_per_print"
+           value="{{ grams if grams is not none and grams != 'unlimited' else '' }}"
+           placeholder="{{ 'Inherit groups' if user_override else 'No limit' }}">
+  </label>
+  {% if user_override %}
+  <label class="check"><input type="checkbox" name="unlimited_max_grams_per_print" value="1" {% if grams == 'unlimited' %}checked{% endif %}> Override groups: unlimited grams</label>
+  {% endif %}
+
+  <label class="field"><span>Maximum queued jobs (including drafts and active prints)</span>
+    <input type="number" min="0" step="1" name="max_queued_jobs"
+           value="{{ queued if queued is not none and queued != 'unlimited' else '' }}"
+           placeholder="{{ 'Inherit groups' if user_override else 'No limit' }}">
+  </label>
+  {% if user_override %}
+  <label class="check"><input type="checkbox" name="unlimited_max_queued_jobs" value="1" {% if queued == 'unlimited' %}checked{% endif %}> Override groups: unlimited queued jobs</label>
+  {% endif %}
+
+  <label class="field"><span>Filament type policy</span>
+    <select name="filament_mode">
+      {% if user_override %}
+      <option value="" {% if not filament %}selected{% endif %}>Inherit groups</option>
+      <option value="none" {% if filament.mode == 'none' %}selected{% endif %}>No restriction (override groups)</option>
+      {% else %}
+      <option value="" {% if not filament %}selected{% endif %}>No rule</option>
+      {% endif %}
+      <option value="allow" {% if filament.mode == 'allow' %}selected{% endif %}>Allow only these types</option>
+      <option value="deny" {% if filament.mode == 'deny' %}selected{% endif %}>Block these types</option>
+    </select>
+  </label>
+  <label class="field"><span>Filament types (comma-separated)</span>
+    <input name="filament_types" value="{{ filament.types|join(', ') if filament.types else '' }}"
+           placeholder="e.g. PLA, PETG">
+  </label>
+</div>
+{%- endmacro %}
 {% block content %}
 
 <div class="page-head">
@@ -40,6 +109,15 @@
           <input type="checkbox" name="users_cancel_own_only" value="1" {% if settings.users_cancel_own_only %}checked{% endif %}>
           Restrict users to canceling only their own prints (admins can cancel any print)
         </label>
+        <label class="field"><span>Cancelled print quota accounting</span>
+          <select name="cancelled_job_limits">
+            <option value="full" {% if settings.cancelled_job_limits == 'full' %}selected{% endif %}>Count full estimate and one print</option>
+            <option value="progress" {% if settings.cancelled_job_limits == 'progress' %}selected{% endif %}>Scale hours and grams by printer progress</option>
+            <option value="elapsed" {% if settings.cancelled_job_limits == 'elapsed' %}selected{% endif %}>Count elapsed time; scale grams by elapsed time</option>
+            <option value="exclude" {% if settings.cancelled_job_limits == 'exclude' %}selected{% endif %}>Do not count cancelled prints</option>
+          </select>
+        </label>
+        <p class="hint">Progress uses the printer's completion percentage; elapsed time runs from print start to cancellation. Excluded cancellations consume no print, hour, or gram allowance.</p>
         <label class="check">
           <input type="checkbox" name="self_registration_enabled" value="1" {% if settings.self_registration_enabled %}checked{% endif %}>
           Allow users to create their own accounts
@@ -62,6 +140,46 @@
         </div>
       </div>
       <div><button class="btn primary">Save settings</button></div>
+    </form>
+  </div>
+</section>
+
+<section>
+  <div class="head">
+    <span class="material-symbols-rounded">groups</span>
+    <h2>Groups</h2>
+    <span>Multiple groups apply the strictest limits; user overrides take precedence</span>
+  </div>
+  <p class="hint">Limits are unlimited when unset. Print counts use submitted jobs by local calendar day; print hours use slicer estimates and local day, week, or month periods.</p>
+  {% for group in groups %}
+  <details class="panel" id="group-{{ group.id }}">
+    <summary>
+      <h3>{{ group.name }}</h3>
+      <span class="muted">{{ group_member_counts.get(group.id, 0) }} member{{ "s" if group_member_counts.get(group.id, 0) != 1 }}</span>
+      <span class="grow"></span>
+    </summary>
+    <div class="inner">
+      <form method="post" action="/admin/groups/{{ group.id }}">
+        <label class="field"><span>Group name</span><input name="name" value="{{ group.name }}" required></label>
+        {{ limit_fields(group.policy) }}
+        <div class="actions"><button class="btn primary">Save group and limits</button></div>
+      </form>
+      <form method="post" action="/admin/groups/{{ group.id }}/delete"
+            onsubmit='return confirm({{ ("Delete group " ~ group.name ~ "? Its members will keep their individual limits.")|tojson }})'>
+        <button class="btn link danger small">Delete group</button>
+      </form>
+    </div>
+  </details>
+  {% else %}
+  <p class="muted">No groups yet. Create one to assign shared print limits.</p>
+  {% endfor %}
+
+  <div class="panel" style="margin-top:16px">
+    <h3 style="margin-bottom:14px">Create group</h3>
+    <form method="post" action="/admin/groups">
+      <label class="field"><span>Group name</span><input name="name" required></label>
+      {{ limit_fields({}) }}
+      <div class="actions"><button class="btn primary">Create group</button></div>
     </form>
   </div>
 </section>
@@ -323,6 +441,36 @@
           </button>
         </form>
       </div>
+
+      <div class="head" style="margin-top:20px;margin-bottom:8px">
+        <span class="material-symbols-rounded">groups</span>
+        <h3 style="font-size:15px;font-weight:500">Groups</h3>
+        <span class="muted">{{ user_group_ids.get(u.id, [])|length }} assigned</span>
+      </div>
+      <form method="post" action="/admin/users/{{ u.id }}/groups" class="form-grid">
+        <div class="checks">
+          {% for group in groups %}
+          <label class="check">
+            <input type="checkbox" name="group_ids" value="{{ group.id }}"
+                   {% if group.id in user_group_ids.get(u.id, []) %}checked{% endif %}>
+            {{ group.name }}
+          </label>
+          {% else %}
+          <p class="hint">Create a group above to apply shared limits.</p>
+          {% endfor %}
+        </div>
+        <div><button class="btn">Save groups</button></div>
+      </form>
+
+      <div class="head" style="margin-top:20px;margin-bottom:8px">
+        <span class="material-symbols-rounded">rule</span>
+        <h3 style="font-size:15px;font-weight:500">Limit overrides</h3>
+      </div>
+      <p class="hint">Blank values inherit group limits. Use an “Override groups: unlimited” option to remove that limit for this user.</p>
+      <form method="post" action="/admin/users/{{ u.id }}/limits">
+        {{ limit_fields(user_limits.get(u.id, {}), true) }}
+        <div class="actions"><button class="btn">Save user limits</button></div>
+      </form>
 
       {% if printers %}
       <div class="head" style="margin-top:20px;margin-bottom:8px">

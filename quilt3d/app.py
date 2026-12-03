@@ -1,6 +1,7 @@
 import hmac
 import json
 import logging
+import math
 import re
 import secrets
 import time
@@ -14,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import auth, db, threemf
+from . import auth, db, limits, threemf
 from .bambu import probe
 from .config import ADMIN_PASSWORD, MAX_UPLOAD_MB, SECRET_KEY, THUMB_DIR, UPLOAD_DIR
 from .manager import compatible, manager
@@ -162,27 +163,41 @@ def api_upload(
             raise HTTPException(400, f"This file was sliced for {MODELS.get(bad[0].printer_model, bad[0].printer_model)},"
                                      f" but {p['name']} is {MODELS.get(p['model'], p['model'])}")
 
-    ids, token = [], secrets.token_urlsafe(16)
+    jobs, token = [], secrets.token_urlsafe(16)
     user_id = user["id"] if user else None
     for pl in plates:
-        jid = db.add_job(
-            original_name=name if len(plates) == 1 else f"{name} (plate {pl.index})",
-            stored_name=stored,
-            uploader=uploader.strip()[:120],
-            user_id=user_id,
-            target_printer=target,
-            plate=pl.index,
-            printer_model=pl.printer_model,
-            est_seconds=pl.est_seconds,
-            weight_g=pl.weight_g,
-            filaments=json.dumps(pl.filaments),
-            has_thumb=int(pl.thumbnail is not None),
-            edit_token=token,
-            status="draft" if draft else "queued",
-        )
+        jobs.append({
+            "original_name": name if len(plates) == 1 else f"{name} (plate {pl.index})",
+            "stored_name": stored,
+            "uploader": uploader.strip()[:120],
+            "user_id": user_id,
+            "target_printer": target,
+            "plate": pl.index,
+            "printer_model": pl.printer_model,
+            "est_seconds": pl.est_seconds,
+            "weight_g": pl.weight_g,
+            "filaments": json.dumps(pl.filaments),
+            "has_thumb": int(pl.thumbnail is not None),
+            "edit_token": token,
+            "status": "draft" if draft else "queued",
+        })
+    try:
+        with db.tx() as conn:
+            if user and not is_admin(request):
+                items = [{
+                    "est_seconds": pl.est_seconds,
+                    "weight_g": pl.weight_g,
+                    "filaments": pl.filaments,
+                } for pl in plates]
+                if error := limits.check_upload(user_id, items, draft=bool(draft)):
+                    raise HTTPException(429, error)
+            ids = db.add_jobs(jobs, conn=conn)
+    except HTTPException:
+        dest.unlink(missing_ok=True)
+        raise
+    for pl, jid in zip(plates, ids):
         if pl.thumbnail:
             (THUMB_DIR / f"{jid}.png").write_bytes(pl.thumbnail)
-        ids.append(jid)
     manager.poke()
     # The token lets whoever uploaded these jobs pick AMS slots for them or cancel them.
     return {"ok": True, "job_ids": ids, "token": token,
@@ -207,11 +222,21 @@ def api_set_ams(request: Request, jid: int, body: dict = Body(...)):
     """Choose the printer and AMS slots for a queued job.
     body: {token, printer_id, slots: {filament id: tray index | "auto" | "ext"} | null}"""
     job = _own_job(request, jid, str(body.get("token") or ""))
+    user = current_user(request)
+
+    def submit_draft():
+        if not body.get("submit"):
+            return
+        with db.tx() as conn:
+            if job["status"] == "draft" and user and not is_admin(request):
+                if error := limits.check_draft_submission(user["id"], job):
+                    raise HTTPException(429, error)
+            db.submit_draft(jid, conn=conn)
+
     pid = body.get("printer_id")
     if pid in (None, ""):
         db.update_job(jid, target_printer=None, ams_mapping=None, error="")
-        if body.get("submit"):
-            db.submit_draft(jid)
+        submit_draft()
         manager.poke()
         return {"ok": True}
     p = db.get_printer(int(pid))
@@ -240,8 +265,7 @@ def api_set_ams(request: Request, jid: int, body: dict = Body(...)):
                 raise HTTPException(400, "Bad slot choice")
         slots = None if all(v == "auto" for v in clean.values()) else clean
     db.update_job(jid, target_printer=p["id"], ams_mapping=json.dumps(slots) if slots else None, error="")
-    if body.get("submit"):
-        db.submit_draft(jid)
+    submit_draft()
     manager.poke()
     return {"ok": True}
 
@@ -410,6 +434,9 @@ def logout(request: Request):
 def admin(request: Request):
     require_admin(request)
     printers = db.list_printers()
+    users = db.list_users()
+    groups = [{**group, "policy": json.loads(group["limits"] or "{}")}
+              for group in db.list_groups()]
     views = {v["id"]: v for v in manager.snapshot()["printers"]}
     pw_usernames = {c["user_id"]: c["provider_uid"]
                     for c in db.query("SELECT user_id, provider_uid FROM credentials WHERE provider='password'")}
@@ -420,7 +447,11 @@ def admin(request: Request):
         history=db.recent_finished(50),
         models=MODELS,
         flash=request.session.pop("flash", None),
-        users=db.list_users(),
+        users=users,
+        user_limits={u["id"]: json.loads(u["limits"] or "{}") for u in users},
+        user_group_ids=db.list_user_group_ids(),
+        groups=groups,
+        group_member_counts=db.group_member_counts(),
         pw_usernames=pw_usernames,
         user_printer_access=db.list_user_printer_access(),
         settings={
@@ -428,6 +459,7 @@ def admin(request: Request):
             "users_cancel_own_only": db.get_setting("users_cancel_own_only", "1") == "1",
             "self_registration_enabled": db.get_setting("self_registration_enabled", "0") == "1",
             "registration_default_can_print": db.get_setting("registration_default_can_print", "0") == "1",
+            "cancelled_job_limits": db.get_setting("cancelled_job_limits", "full"),
             "registration_default_printer_ids": json.loads(
                 db.get_setting("registration_default_printer_ids", "[]")
             ),
@@ -443,6 +475,60 @@ def _printer_fields(name, ip, serial, access_code, model, use_ams, camera):
         raise ValueError("Unknown model")
     return dict(name=name, ip=ip, serial=serial, access_code=access_code, model=model,
                 use_ams=int(bool(use_ams)), camera=int(bool(camera)))
+
+
+def _parse_limit_form(values: dict[str, str], *, user_override: bool) -> dict:
+    policy = {}
+    numeric = {
+        "prints_per_day": int,
+        "max_grams_per_print": float,
+        "max_queued_jobs": int,
+    }
+    for key, parse in numeric.items():
+        raw = values.get(key, "").strip()
+        unlimited = values.get(f"unlimited_{key}") == "1"
+        if user_override and unlimited:
+            if raw:
+                raise ValueError(f"Clear {key.replace('_', ' ')} before selecting unlimited.")
+            policy[key] = "unlimited"
+        elif raw:
+            try:
+                value = parse(raw)
+            except ValueError as e:
+                raise ValueError(f"Enter a valid {key.replace('_', ' ')} limit.") from e
+            if value < 0 or (isinstance(value, float) and not math.isfinite(value)):
+                raise ValueError(f"{key.replace('_', ' ').capitalize()} must be 0 or greater.")
+            policy[key] = value
+
+    hours = values.get("print_hours", "").strip()
+    if user_override and values.get("unlimited_print_hours") == "1":
+        if hours:
+            raise ValueError("Clear print hours before selecting unlimited.")
+        policy["print_hours"] = "unlimited"
+    elif hours:
+        try:
+            value = float(hours)
+        except ValueError as e:
+            raise ValueError("Enter a valid print hours limit.") from e
+        period = values.get("hours_period", "")
+        if not math.isfinite(value) or value < 0:
+            raise ValueError("Print hours must be 0 or greater.")
+        if period not in limits.PERIODS:
+            raise ValueError("Choose day, week, or month for the print hours period.")
+        policy["print_hours"] = {"hours": value, "period": period}
+
+    mode = values.get("filament_mode", "").strip()
+    if user_override and mode == "none":
+        policy["filament"] = {"mode": "none", "types": []}
+    elif mode:
+        if mode not in ("allow", "deny"):
+            raise ValueError("Choose allowlist or denylist for filament types.")
+        types = sorted({item.strip().upper() for item in values.get("filament_types", "").split(",")
+                        if item.strip()})
+        if not types:
+            raise ValueError("Enter at least one filament type for the allowlist or denylist.")
+        policy["filament"] = {"mode": mode, "types": types}
+    return policy
 
 
 @app.post("/admin/printers")
@@ -572,6 +658,155 @@ def admin_create_user(request: Request, display_name: str = Form(...), username:
     return back()
 
 
+@app.post("/admin/groups")
+def admin_create_group(
+    request: Request,
+    name: str = Form(""),
+    prints_per_day: str = Form(""),
+    print_hours: str = Form(""),
+    hours_period: str = Form("week"),
+    max_grams_per_print: str = Form(""),
+    max_queued_jobs: str = Form(""),
+    filament_mode: str = Form(""),
+    filament_types: str = Form(""),
+):
+    require_admin(request)
+    name = name.strip()
+    if not name:
+        flash(request, "Group name is required.", "error")
+        return back()
+    if db.get_group_by_name(name):
+        flash(request, f"A group named '{name}' already exists.", "error")
+        return back()
+    try:
+        policy = _parse_limit_form({
+            "prints_per_day": prints_per_day,
+            "print_hours": print_hours,
+            "hours_period": hours_period,
+            "max_grams_per_print": max_grams_per_print,
+            "max_queued_jobs": max_queued_jobs,
+            "filament_mode": filament_mode,
+            "filament_types": filament_types,
+        }, user_override=False)
+    except ValueError as e:
+        flash(request, str(e), "error")
+        return back()
+    db.create_group(name, json.dumps(policy))
+    flash(request, f"Created group '{name}'.")
+    return back()
+
+
+@app.post("/admin/groups/{gid}")
+def admin_update_group(
+    request: Request,
+    gid: int,
+    name: str = Form(""),
+    prints_per_day: str = Form(""),
+    print_hours: str = Form(""),
+    hours_period: str = Form("week"),
+    max_grams_per_print: str = Form(""),
+    max_queued_jobs: str = Form(""),
+    filament_mode: str = Form(""),
+    filament_types: str = Form(""),
+):
+    require_admin(request)
+    group = db.get_group(gid)
+    if not group:
+        raise HTTPException(404)
+    name = name.strip()
+    if not name:
+        flash(request, "Group name is required.", "error")
+        return back()
+    existing = db.get_group_by_name(name)
+    if existing and existing["id"] != gid:
+        flash(request, f"A group named '{name}' already exists.", "error")
+        return back()
+    try:
+        policy = _parse_limit_form({
+            "prints_per_day": prints_per_day,
+            "print_hours": print_hours,
+            "hours_period": hours_period,
+            "max_grams_per_print": max_grams_per_print,
+            "max_queued_jobs": max_queued_jobs,
+            "filament_mode": filament_mode,
+            "filament_types": filament_types,
+        }, user_override=False)
+    except ValueError as e:
+        flash(request, str(e), "error")
+        return back()
+    db.update_group(gid, name=name, limits=json.dumps(policy))
+    flash(request, f"Saved group '{name}'.")
+    return back()
+
+
+@app.post("/admin/groups/{gid}/delete")
+def admin_delete_group(request: Request, gid: int):
+    require_admin(request)
+    group = db.get_group(gid)
+    if not group:
+        raise HTTPException(404)
+    db.delete_group(gid)
+    flash(request, f"Deleted group '{group['name']}'.")
+    return back()
+
+
+@app.post("/admin/users/{uid}/groups")
+def admin_set_user_groups(request: Request, uid: int, group_ids: list[int] = Form(default=[])):
+    require_admin(request)
+    user = db.get_user(uid)
+    if not user:
+        raise HTTPException(404)
+    existing = {g["id"] for g in db.list_groups()}
+    if any(gid not in existing for gid in group_ids):
+        flash(request, "Choose only existing groups.", "error")
+        return back()
+    db.set_user_groups(uid, group_ids)
+    flash(request, f"Saved groups for {user['display_name']}.")
+    return back()
+
+
+@app.post("/admin/users/{uid}/limits")
+def admin_set_user_limits(
+    request: Request,
+    uid: int,
+    prints_per_day: str = Form(""),
+    unlimited_prints_per_day: str = Form(""),
+    print_hours: str = Form(""),
+    unlimited_print_hours: str = Form(""),
+    hours_period: str = Form("week"),
+    max_grams_per_print: str = Form(""),
+    unlimited_max_grams_per_print: str = Form(""),
+    max_queued_jobs: str = Form(""),
+    unlimited_max_queued_jobs: str = Form(""),
+    filament_mode: str = Form(""),
+    filament_types: str = Form(""),
+):
+    require_admin(request)
+    user = db.get_user(uid)
+    if not user:
+        raise HTTPException(404)
+    try:
+        policy = _parse_limit_form({
+            "prints_per_day": prints_per_day,
+            "unlimited_prints_per_day": unlimited_prints_per_day,
+            "print_hours": print_hours,
+            "unlimited_print_hours": unlimited_print_hours,
+            "hours_period": hours_period,
+            "max_grams_per_print": max_grams_per_print,
+            "unlimited_max_grams_per_print": unlimited_max_grams_per_print,
+            "max_queued_jobs": max_queued_jobs,
+            "unlimited_max_queued_jobs": unlimited_max_queued_jobs,
+            "filament_mode": filament_mode,
+            "filament_types": filament_types,
+        }, user_override=True)
+    except ValueError as e:
+        flash(request, str(e), "error")
+        return back()
+    db.update_user(uid, limits=json.dumps(policy))
+    flash(request, f"Saved print limits for {user['display_name']}.")
+    return back()
+
+
 @app.post("/admin/users/{uid}/reset-password")
 def admin_reset_password(request: Request, uid: int, password: str = Form(...)):
     require_admin(request)
@@ -644,16 +879,21 @@ def admin_set_user_printers(request: Request, uid: int, printer_ids: list[int] =
 @app.post("/admin/settings")
 def admin_save_settings(request: Request, require_login_to_print: str = Form(""),
                         users_cancel_own_only: str = Form(""),
+                        cancelled_job_limits: str = Form("full"),
                         self_registration_enabled: str = Form(""),
                         registration_default_can_print: str = Form(""),
                         registration_default_printer_ids: list[int] = Form(default=[])):
     require_admin(request)
+    if cancelled_job_limits not in limits.CANCEL_MODES:
+        flash(request, "Choose a valid cancelled-job quota policy.", "error")
+        return back()
     configured_printers = {p["id"] for p in db.list_printers()}
     if any(pid not in configured_printers for pid in registration_default_printer_ids):
         flash(request, "Choose only configured printers for new accounts.", "error")
         return back()
     db.set_setting("require_login_to_print", "1" if require_login_to_print else "0")
     db.set_setting("users_cancel_own_only", "1" if users_cancel_own_only else "0")
+    db.set_setting("cancelled_job_limits", cancelled_job_limits)
     db.set_setting("self_registration_enabled", "1" if self_registration_enabled else "0")
     db.set_setting("registration_default_can_print", "1" if registration_default_can_print else "0")
     db.set_setting("registration_default_printer_ids",
@@ -697,7 +937,7 @@ def job_action(request: Request, jid: int, action: str, target_printer: str = Fo
         if job["status"] in ("uploading", "printing"):
             flash(request, "Job is on a printer - stop it from the printer controls first.", "error")
         else:
-            db.update_job(jid, status="cancelled")
+            db.update_job(jid, status="cancelled", finished_at=time.time())
     elif action == "target":
         db.update_job(jid, target_printer=int(target_printer) if target_printer.isdigit() else None)
     elif action == "delete":

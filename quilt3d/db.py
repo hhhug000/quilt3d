@@ -50,13 +50,42 @@ CREATE TABLE IF NOT EXISTS jobs (
 );
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status, position);
 
+CREATE TABLE IF NOT EXISTS quota_usage (
+    id            INTEGER PRIMARY KEY,
+    job_id        INTEGER NOT NULL,
+    user_id       INTEGER NOT NULL,
+    submitted_at  REAL NOT NULL,
+    status        TEXT NOT NULL,
+    est_seconds   REAL NOT NULL DEFAULT 0,
+    weight_g      REAL NOT NULL DEFAULT 0,
+    filaments     TEXT NOT NULL DEFAULT '[]',
+    started_at    REAL,
+    finished_at   REAL,
+    cancel_percent REAL
+);
+CREATE INDEX IF NOT EXISTS quota_usage_user_time ON quota_usage(user_id, submitted_at);
+
 CREATE TABLE IF NOT EXISTS users (
     id           INTEGER PRIMARY KEY,
     display_name TEXT NOT NULL,
     email        TEXT,
     is_admin     INTEGER NOT NULL DEFAULT 0,
     can_print    INTEGER NOT NULL DEFAULT 1,
+    limits       TEXT NOT NULL DEFAULT '{}',
     created_at   REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS groups (
+    id      INTEGER PRIMARY KEY,
+    name    TEXT NOT NULL UNIQUE,
+    limits  TEXT NOT NULL DEFAULT '{}'
+);
+CREATE UNIQUE INDEX IF NOT EXISTS groups_name_ci ON groups(name COLLATE NOCASE);
+
+CREATE TABLE IF NOT EXISTS user_groups (
+    user_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    group_id INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+    PRIMARY KEY(user_id, group_id)
 );
 
 CREATE TABLE IF NOT EXISTS credentials (
@@ -86,7 +115,7 @@ MIGRATIONS = {
     "printers": {"camera": "INTEGER NOT NULL DEFAULT 1"},
     "jobs": {"ams_mapping": "TEXT", "edit_token": "TEXT NOT NULL DEFAULT ''",
              "user_id": "INTEGER REFERENCES users(id) ON DELETE SET NULL"},
-    "users": {"can_print": "INTEGER NOT NULL DEFAULT 1"},
+    "users": {"can_print": "INTEGER NOT NULL DEFAULT 1", "limits": "TEXT NOT NULL DEFAULT '{}'"},
 }
 
 with _lock:
@@ -96,6 +125,23 @@ with _lock:
         for col, decl in cols.items():
             if col not in have:
                 _conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+    _conn.execute(
+        "INSERT INTO quota_usage(job_id,user_id,submitted_at,status,est_seconds,weight_g,filaments,started_at,finished_at) "
+        "SELECT j.id,j.user_id,j.created_at,j.status,j.est_seconds,j.weight_g,j.filaments,j.started_at,j.finished_at "
+        "FROM jobs j WHERE j.user_id IS NOT NULL AND j.status!='draft' "
+        "AND NOT EXISTS (SELECT 1 FROM quota_usage q WHERE q.job_id=j.id)"
+    )
+
+
+def quota_usage_since(user_id: int, since: float) -> list[dict]:
+    return query("SELECT * FROM quota_usage WHERE user_id=? AND submitted_at>=? ORDER BY submitted_at",
+                 (user_id, since))
+
+
+def count_user_open_jobs(user_id: int) -> int:
+    row = one("SELECT COUNT(*) AS n FROM jobs WHERE user_id=? "
+              "AND status IN ('queued','draft','uploading','printing')", (user_id,))
+    return row["n"]
 
 
 @contextmanager
@@ -179,20 +225,67 @@ def get_job(jid: int) -> dict | None:
     return one("SELECT * FROM jobs WHERE id=?", (jid,))
 
 
-def add_job(**fields) -> int:
+def _insert_quota_usage(c, job_id: int, fields: dict, submitted_at: float):
+    if fields.get("user_id") is None:
+        return
+    c.execute(
+        "INSERT INTO quota_usage(job_id,user_id,submitted_at,status,est_seconds,weight_g,filaments,started_at,finished_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?)",
+        (job_id, fields["user_id"], submitted_at, fields.get("status", "queued"),
+         fields.get("est_seconds", 0), fields.get("weight_g", 0), fields.get("filaments", "[]"),
+         fields.get("started_at"), fields.get("finished_at")),
+    )
+
+
+def _insert_job(c, fields: dict) -> int:
+    pos = c.execute("SELECT COALESCE(MAX(position), 0) + 1 FROM jobs").fetchone()[0]
+    fields = {"position": pos, "created_at": time.time(), **fields}
+    cols = ", ".join(fields)
+    marks = ",".join("?" * len(fields))
+    jid = c.execute(f"INSERT INTO jobs({cols}) VALUES ({marks})", tuple(fields.values())).lastrowid
+    if fields.get("status") != "draft":
+        _insert_quota_usage(c, jid, fields, fields["created_at"])
+    return jid
+
+
+def add_jobs(jobs: list[dict], conn=None) -> list[int]:
+    if conn is not None:
+        return [_insert_job(conn, fields) for fields in jobs]
     with tx() as c:
-        pos = c.execute("SELECT COALESCE(MAX(position), 0) + 1 FROM jobs").fetchone()[0]
-        fields = {"position": pos, "created_at": time.time(), **fields}
-        cols = ", ".join(fields)
-        marks = ",".join("?" * len(fields))
-        return c.execute(f"INSERT INTO jobs({cols}) VALUES ({marks})", tuple(fields.values())).lastrowid
+        return [_insert_job(c, fields) for fields in jobs]
+
+
+def add_job(**fields) -> int:
+    return add_jobs([fields])[0]
 
 
 def update_job(jid: int, **fields):
     if not fields:
         return
     cols = ", ".join(f"{k}=?" for k in fields)
-    execute(f"UPDATE jobs SET {cols} WHERE id=?", (*fields.values(), jid))
+    with tx() as c:
+        c.execute(f"UPDATE jobs SET {cols} WHERE id=?", (*fields.values(), jid))
+        quota_fields = {k: v for k, v in fields.items() if k in ("status", "started_at", "finished_at")}
+        if quota_fields:
+            row = c.execute(
+                "SELECT id FROM quota_usage WHERE job_id=? ORDER BY id DESC LIMIT 1", (jid,)
+            ).fetchone()
+            if row:
+                quota_cols = ", ".join(f"{k}=?" for k in quota_fields)
+                c.execute(f"UPDATE quota_usage SET {quota_cols} WHERE id=?",
+                          (*quota_fields.values(), row["id"]))
+
+
+def update_quota_usage(jid: int, **fields):
+    if not fields:
+        return
+    cols = ", ".join(f"{k}=?" for k in fields)
+    with tx() as c:
+        c.execute(
+            f"UPDATE quota_usage SET {cols} WHERE id=("
+            "SELECT id FROM quota_usage WHERE job_id=? ORDER BY id DESC LIMIT 1)",
+            (*fields.values(), jid),
+        )
 
 
 def delete_job(jid: int):
@@ -201,18 +294,39 @@ def delete_job(jid: int):
 
 def remove_job(job: dict):
     """Delete a job with its thumbnail, and its file if no other job (plate) uses it."""
-    delete_job(job["id"])
+    with tx() as c:
+        if job["status"] in ("queued", "uploading", "printing"):
+            c.execute(
+                "UPDATE quota_usage SET status='cancelled', finished_at=? WHERE id=("
+                "SELECT id FROM quota_usage WHERE job_id=? ORDER BY id DESC LIMIT 1)",
+                (time.time(), job["id"]),
+            )
+        c.execute("DELETE FROM jobs WHERE id=?", (job["id"],))
     (THUMB_DIR / f"{job['id']}.png").unlink(missing_ok=True)
     if not one("SELECT 1 FROM jobs WHERE stored_name=?", (job["stored_name"],)):
         (UPLOAD_DIR / job["stored_name"]).unlink(missing_ok=True)
 
 
-def submit_draft(jid: int):
+def _submit_draft(c, jid: int):
+    job = c.execute("SELECT * FROM jobs WHERE id=? AND status='draft'", (jid,)).fetchone()
+    if not job:
+        return
+    pos = c.execute("SELECT COALESCE(MAX(position), 0) + 1 FROM jobs").fetchone()[0]
+    submitted_at = time.time()
+    c.execute("UPDATE jobs SET status='queued', position=?, created_at=? WHERE id=?",
+              (pos, submitted_at, jid))
+    quota_fields = dict(job)
+    quota_fields["status"] = "queued"
+    _insert_quota_usage(c, jid, quota_fields, submitted_at)
+
+
+def submit_draft(jid: int, conn=None):
     """A draft (uploaded but not confirmed) joins the end of the queue."""
-    with tx() as c:
-        pos = c.execute("SELECT COALESCE(MAX(position), 0) + 1 FROM jobs").fetchone()[0]
-        c.execute("UPDATE jobs SET status='queued', position=?, created_at=? WHERE id=? AND status='draft'",
-                  (pos, time.time(), jid))
+    if conn is not None:
+        _submit_draft(conn, jid)
+    else:
+        with tx() as c:
+            _submit_draft(c, jid)
 
 
 def clear_queue() -> int:
@@ -283,7 +397,9 @@ def update_user(uid: int, **fields):
 
 
 def delete_user(uid: int):
-    execute("DELETE FROM users WHERE id=?", (uid,))
+    with tx() as c:
+        c.execute("DELETE FROM quota_usage WHERE user_id=?", (uid,))
+        c.execute("DELETE FROM users WHERE id=?", (uid,))
 
 
 # ---- credentials ----------------------------------------------------------
@@ -319,6 +435,63 @@ def get_users_by_ids(uids: list[int]) -> dict[int, dict]:
         return {}
     marks = ",".join("?" * len(uids))
     return {u["id"]: u for u in query(f"SELECT * FROM users WHERE id IN ({marks})", tuple(uids))}
+
+
+# ---- groups ----------------------------------------------------------------
+
+def create_group(name: str, limits: str) -> int:
+    return execute("INSERT INTO groups(name, limits) VALUES (?,?)", (name, limits))
+
+
+def get_group(gid: int) -> dict | None:
+    return one("SELECT * FROM groups WHERE id=?", (gid,))
+
+
+def get_group_by_name(name: str) -> dict | None:
+    return one("SELECT * FROM groups WHERE name=? COLLATE NOCASE", (name,))
+
+
+def list_groups() -> list[dict]:
+    return query("SELECT * FROM groups ORDER BY name COLLATE NOCASE")
+
+
+def update_group(gid: int, **fields):
+    if not fields:
+        return
+    cols = ", ".join(f"{k}=?" for k in fields)
+    execute(f"UPDATE groups SET {cols} WHERE id=?", (*fields.values(), gid))
+
+
+def delete_group(gid: int):
+    execute("DELETE FROM groups WHERE id=?", (gid,))
+
+
+def get_user_groups(user_id: int) -> list[dict]:
+    return query(
+        "SELECT g.* FROM groups g JOIN user_groups ug ON ug.group_id=g.id "
+        "WHERE ug.user_id=? ORDER BY g.name COLLATE NOCASE", (user_id,)
+    )
+
+
+def set_user_groups(user_id: int, group_ids: list[int]):
+    with tx() as c:
+        c.execute("DELETE FROM user_groups WHERE user_id=?", (user_id,))
+        for gid in set(group_ids):
+            c.execute("INSERT INTO user_groups(user_id, group_id) VALUES (?,?)", (user_id, gid))
+
+
+def list_user_group_ids() -> dict[int, list[int]]:
+    result: dict[int, list[int]] = {}
+    for row in query("SELECT user_id, group_id FROM user_groups"):
+        result.setdefault(row["user_id"], []).append(row["group_id"])
+    return result
+
+
+def group_member_counts() -> dict[int, int]:
+    return {row["id"]: row["members"] for row in query(
+        "SELECT g.id, COUNT(ug.user_id) AS members FROM groups g "
+        "LEFT JOIN user_groups ug ON ug.group_id=g.id GROUP BY g.id"
+    )}
 
 
 # ---- settings -------------------------------------------------------------
@@ -359,6 +532,10 @@ def list_user_printer_access() -> dict[int, list[int]]:
 def requeue_job(jid: int):
     with tx() as c:
         pos = c.execute("SELECT COALESCE(MAX(position), 0) + 1 FROM jobs").fetchone()[0]
+        submitted_at = time.time()
         c.execute(
             "UPDATE jobs SET status='queued', printer_id=NULL, error='', started_at=NULL,"
             " finished_at=NULL, position=? WHERE id=?", (pos, jid))
+        job = c.execute("SELECT * FROM jobs WHERE id=?", (jid,)).fetchone()
+        if job:
+            _insert_quota_usage(c, jid, dict(job), submitted_at)

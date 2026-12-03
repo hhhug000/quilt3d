@@ -2,6 +2,7 @@
 
 import json
 import logging
+import math
 import re
 import threading
 import time
@@ -368,11 +369,14 @@ class Manager:
         client = self.clients.get(job["printer_id"])
         if not client or not client.online:
             return "The printer is offline, so the print can't be stopped from here"
+        progress = client.snapshot().get("mc_percent")
         try:
             client.stop_print()
         except ConnectionError as e:
             return str(e)
         db.update_job(jid, status="cancelled", finished_at=time.time(), error=f"Stopped by {by}")
+        if isinstance(progress, (int, float)) and math.isfinite(progress):
+            db.update_quota_usage(jid, cancel_percent=min(100.0, max(0.0, float(progress))))
         db.update_printer(job["printer_id"], bed_clear=0)  # part of a print is probably on the bed
         self.runtime.setdefault(job["printer_id"], {})["seen_active"] = False
         log.info("job %s stopped by %s", jid, by)
