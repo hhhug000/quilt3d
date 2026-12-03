@@ -225,3 +225,42 @@
   </div>
 </section>
 {% endblock %}
+
+{% block scripts %}
+<dialog id="leave-dialog" class="confirm">
+  <form method="dialog">
+    <div class="dlg-head">
+      <div class="confirm-icon"><span class="material-symbols-rounded">logout</span></div>
+      <div><h3>Log out of admin?</h3><p>You're leaving the admin page.</p></div>
+    </div>
+    <div class="dlg-foot">
+      <button value="cancel" class="btn link">Cancel</button>
+      <span class="grow"></span>
+      <button value="stay" class="btn">Stay logged in</button>
+      <button value="logout" class="btn primary">Log out</button>
+    </div>
+  </form>
+</dialog>
+<script>
+  // Leaving the admin page asks whether to log out on the way.
+  (function () {
+    const dlg = document.getElementById("leave-dialog");
+    let target = null;
+    document.addEventListener("click", (ev) => {
+      const a = ev.target.closest("a[href]");
+      if (!a || ev.defaultPrevented || ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey || a.target === "_blank") return;
+      const url = new URL(a.href, location.href);
+      if (url.origin !== location.origin || url.pathname.startsWith("/admin")) return;
+      ev.preventDefault();
+      target = url.href;
+      dlg.returnValue = "";
+      dlg.showModal();
+    });
+    dlg.addEventListener("close", async () => {
+      if (!target || dlg.returnValue === "cancel" || !dlg.returnValue) { target = null; return; }
+      if (dlg.returnValue === "logout") await fetch("/admin/logout", { method: "POST" }).catch(() => {});
+      location.href = target;
+    });
+  })();
+</script>
+{% endblock %}

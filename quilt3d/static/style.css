@@ -405,6 +405,10 @@ dialog::backdrop { background: rgba(5,5,10,.6); backdrop-filter: blur(4px); }
 .anyrow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .anyrow .pname { min-width: 110px; font-size: 13px; color: var(--on-surface-var); }
 .anyrow .pname small { color: var(--outline); }
+dialog.confirm { width: min(460px, calc(100vw - 32px)); }
+.confirm .dlg-head { padding-bottom: 20px; }
+.confirm-icon { display: grid; place-items: center; width: 52px; height: 52px; flex: none; border-radius: var(--r-lg); background: var(--secondary-container); }
+.confirm-icon .material-symbols-rounded { color: var(--on-secondary-container); font-size: 26px; }
 .dlg-note { font-size: 13.5px; color: var(--on-surface-var); line-height: 1.55; }
 .dlg-note.bad { color: var(--warn); }
 
