@@ -46,6 +46,8 @@ def ffmpeg_available() -> bool:
 
 
 class Camera:
+    _tls_verify_unsupported = False
+
     def __init__(self, ip: str, access_code: str, kind: str):
         self.ip, self.access_code, self.kind = ip, access_code, kind
         self.frame: bytes | None = None
@@ -133,7 +135,9 @@ class Camera:
         # verify it (newer ffmpeg does by default). Going through a local relay instead
         # doesn't work: the P2S redirects to its own rtsps:// address.
         url = f"rtsps://bblp:{self.access_code}@{self.ip}:322/streaming/live/1"
-        cmd = ["ffmpeg", "-nostdin", "-loglevel", "error", "-tls_verify", "0", "-rtsp_transport", "tcp",
+        # Older ffmpeg (e.g. Debian's 7.x) doesn't verify anyway and may reject the option.
+        no_verify = [] if Camera._tls_verify_unsupported else ["-tls_verify", "0"]
+        cmd = ["ffmpeg", "-nostdin", "-loglevel", "error", *no_verify, "-rtsp_transport", "tcp",
                "-timeout", "10000000", "-i", url,
                "-an", "-vf", "fps=5,scale=960:-2", "-q:v", "7", "-f", "mjpeg", "pipe:1"]
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -162,6 +166,10 @@ class Camera:
                 err = ""
         if self._idle():
             return
+        if no_verify and "tls_verify" in err:
+            Camera._tls_verify_unsupported = True
+            log.info("this ffmpeg doesn't take -tls_verify; retrying without it")
+            return self._run_rtsp()
         if "401" in err or "Unauthorized" in err:
             raise ConnectionError("The printer refused the access code. It changes when LAN mode is toggled, so re-enter it in admin")
         if "refused" in err or "timed out" in err.lower() or "No route" in err:
