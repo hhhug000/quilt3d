@@ -88,9 +88,12 @@ def upload_page(request: Request):
 def api_state(request: Request):
     snap = manager.snapshot()
     admin = is_admin(request)
+    user = current_user(request)
+    cancel_only_own = db.get_setting("users_cancel_own_only", "1") == "1"
     snap["is_admin"] = admin
     snap["require_login"] = db.get_setting("require_login_to_print", "0") == "1"
-    user = current_user(request)
+    snap["user_id"] = user["id"] if user else None
+    snap["allow_cancel_any"] = bool(user and not cancel_only_own)
     snap["allowed_printer_ids"] = db.get_user_allowed_printers(user["id"]) if user else None
     if not admin:
         for p in snap["printers"]:
@@ -246,12 +249,27 @@ def api_set_ams(request: Request, jid: int, body: dict = Body(...)):
 @app.post("/api/jobs/{jid}/cancel")
 def api_cancel(request: Request, jid: int, body: dict = Body(default={})):
     """Take a job out of the queue, or stop it if it's already being sent or printing."""
-    job = _own_job(request, jid, str(body.get("token") or ""), ("queued", "draft", "uploading", "printing"))
+    job = db.get_job(jid)
+    if not job:
+        raise HTTPException(404, "No such job")
+    user = current_user(request)
+    token = str(body.get("token") or "")
+    owns_job = bool(
+        (user and job["user_id"] == user["id"])
+        or (token and job["edit_token"] and hmac.compare_digest(token, job["edit_token"]))
+    )
+    allow_cancel_any = bool(user and db.get_setting("users_cancel_own_only", "1") != "1")
+    if not is_admin(request) and not owns_job and not allow_cancel_any:
+        raise HTTPException(403, "Only the person who added this job (or an admin) can cancel it")
+    if job["status"] not in ("queued", "draft", "uploading", "printing"):
+        raise HTTPException(409, "This job can't be cancelled any more")
     if job["status"] == "draft":
         db.remove_job(job)  # never made it into the queue: no trace needed
     elif job["status"] == "queued":
         db.update_job(jid, status="cancelled", finished_at=time.time())
-    elif err := manager.cancel_job(job, "an admin" if is_admin(request) else "the uploader"):
+    elif err := manager.cancel_job(
+        job, "an admin" if is_admin(request) else "the uploader" if owns_job else "a user"
+    ):
         raise HTTPException(409, err)
     manager.poke()
     return {"ok": True}
@@ -370,6 +388,7 @@ def admin(request: Request):
         user_printer_access=db.list_user_printer_access(),
         settings={
             "require_login_to_print": db.get_setting("require_login_to_print", "0") == "1",
+            "users_cancel_own_only": db.get_setting("users_cancel_own_only", "1") == "1",
         },
     )
 
@@ -520,6 +539,24 @@ def admin_reset_password(request: Request, uid: int, password: str = Form(...)):
     return back()
 
 
+@app.post("/admin/users/{uid}/toggle-admin")
+def admin_toggle_admin(request: Request, uid: int):
+    require_admin(request)
+    u = db.get_user(uid)
+    if not u:
+        raise HTTPException(404)
+    if u["is_admin"]:
+        if sum(bool(user["is_admin"]) for user in db.list_users()) <= 1:
+            flash(request, "The last admin account can't be demoted.", "error")
+            return back()
+        db.update_user(uid, is_admin=0)
+        flash(request, f"Removed admin access for {u['display_name']}.")
+    else:
+        db.update_user(uid, is_admin=1)
+        flash(request, f"Granted admin access to {u['display_name']}.")
+    return back()
+
+
 @app.post("/admin/users/{uid}/delete")
 def admin_delete_user(request: Request, uid: int):
     require_admin(request)
@@ -555,9 +592,11 @@ def admin_set_user_printers(request: Request, uid: int, printer_ids: list[int] =
 
 
 @app.post("/admin/settings")
-def admin_save_settings(request: Request, require_login_to_print: str = Form("")):
+def admin_save_settings(request: Request, require_login_to_print: str = Form(""),
+                        users_cancel_own_only: str = Form("")):
     require_admin(request)
     db.set_setting("require_login_to_print", "1" if require_login_to_print else "0")
+    db.set_setting("users_cancel_own_only", "1" if users_cancel_own_only else "0")
     flash(request, "Settings saved.")
     return back()
 

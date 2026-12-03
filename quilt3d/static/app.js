@@ -58,6 +58,8 @@ const tokens = JSON.parse(localStorage.getItem("quilt3d-tokens") || "{}");
 const saveTokens = () => localStorage.setItem("quilt3d-tokens", JSON.stringify(tokens));
 const mine = (j) => !!(state.is_admin || tokens[j.id]);
 const canEdit = (j) => j.status === "queued" && mine(j);
+const canCancel = (j) => mine(j) || (state.user_id != null
+  && (j.user_id === state.user_id || state.allow_cancel_any));
 
 // ---- printer state ---------------------------------------------------------
 
@@ -193,7 +195,7 @@ function renderBody(el, p) {
     const eta = state.now + (p.remaining_min || 0) * 60;
     main = `<div class="jobline"><div class="t" title="${esc(p.file)}">${esc(p.file || "Unnamed print")}</div>
         <div class="m">${job && job.uploader ? esc(job.uploader) : ""}
-          ${job && mine(job) ? `<button class="linkbtn" data-stop="${job.id}">Cancel print</button>` : ""}</div></div>
+          ${job && canCancel(job) ? `<button class="linkbtn" data-stop="${job.id}">Cancel print</button>` : ""}</div></div>
       <div class="timing">
         <div class="big">${bigDuration((p.remaining_min || 0) * 60)}<small> left</small></div>
         <div class="eta">Done at <b>${fmtClock(eta)}</b>${p.total_layers ? `<br>Layer <b>${p.layer}</b> / ${p.total_layers}` : ""}</div>
@@ -374,7 +376,9 @@ function queueRow(j) {
       ${problem ? `<div class="e">${esc(problem)}</div>` : ""}
       ${canEdit(j) ? `<div class="acts"><button class="btn sm" data-edit="${j.id}">Printer &amp; filament</button>
         <button class="btn sm danger" data-remove="${j.id}">Remove</button></div>` : ""}
-      ${mine(j) && (j.status === "printing" || j.status === "uploading")
+      ${canCancel(j) && j.status === "queued" && !canEdit(j)
+        ? `<div class="acts"><button class="btn sm danger" data-remove="${j.id}">Cancel</button></div>` : ""}
+      ${canCancel(j) && (j.status === "printing" || j.status === "uploading")
         ? `<div class="acts"><button class="btn sm danger" data-stop="${j.id}">Cancel print</button></div>` : ""}</div>
     <div class="when">${when}</div>
   </div>`;
@@ -641,55 +645,58 @@ document.addEventListener("click", async (ev) => {
 
 // ---- upload ----------------------------------------------------------------
 
-const form = $("#upload"), drop = $("#drop"), fileInput = form.file;
+const form = $("#upload");
+if (form) {
+  const drop = $("#drop"), fileInput = form.file;
 
-function showFile() {
-  const f = fileInput.files[0];
-  drop.classList.toggle("has", !!f);
-  $("#drop-name").textContent = f ? f.name : "Drop a .gcode.3mf here";
-  $("#drop-hint").textContent = f ? `${(f.size / 1048576).toFixed(1)} MB · click to change` : "or click to choose a file";
+  function showFile() {
+    const f = fileInput.files[0];
+    drop.classList.toggle("has", !!f);
+    $("#drop-name").textContent = f ? f.name : "Drop a .gcode.3mf here";
+    $("#drop-hint").textContent = f ? `${(f.size / 1048576).toFixed(1)} MB · click to change` : "or click to choose a file";
+  }
+  fileInput.addEventListener("change", showFile);
+  ["dragenter", "dragover"].forEach((e) => drop.addEventListener(e, (ev) => { ev.preventDefault(); drop.classList.add("over"); }));
+  ["dragleave", "drop"].forEach((e) => drop.addEventListener(e, () => drop.classList.remove("over")));
+  drop.addEventListener("drop", (ev) => {
+    ev.preventDefault();
+    if (ev.dataTransfer.files.length) { fileInput.files = ev.dataTransfer.files; showFile(); }
+  });
+
+  form.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    if (!fileInput.files.length) { toast("Choose a sliced .gcode.3mf file first", true); return; }
+    const bar = $("#upload-progress"), btn = form.querySelector("button[type=submit]");
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/jobs");
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) bar.firstElementChild.style.width = `${(e.loaded / e.total) * 100}%`;
+    };
+    const label = btn.textContent;
+    const done = () => { bar.classList.add("hidden"); btn.disabled = false; btn.textContent = label; };
+    xhr.onload = async () => {
+      done();
+      let data = {};
+      try { data = JSON.parse(xhr.responseText); } catch {}
+      if (xhr.status !== 200) { toast(data.detail || `Upload failed (${xhr.status})`, true); return; }
+      for (const id of data.job_ids) tokens[id] = data.token;
+      saveTokens();
+      fileInput.value = "";
+      form.uploader.value = "";
+      showFile();
+      // Nothing is queued yet: pick the printer and filament, then confirm.
+      drafts = data.jobs.slice();
+      draftTotal = drafts.length;
+      openJobDialog(drafts.shift(), true);
+    };
+    xhr.onerror = () => { done(); toast("Upload failed – network error", true); };
+    bar.classList.remove("hidden");
+    bar.firstElementChild.style.width = "0";
+    btn.disabled = true;
+    btn.textContent = "Uploading…";
+    xhr.send(new FormData(form));
+  });
 }
-fileInput.addEventListener("change", showFile);
-["dragenter", "dragover"].forEach((e) => drop.addEventListener(e, (ev) => { ev.preventDefault(); drop.classList.add("over"); }));
-["dragleave", "drop"].forEach((e) => drop.addEventListener(e, () => drop.classList.remove("over")));
-drop.addEventListener("drop", (ev) => {
-  ev.preventDefault();
-  if (ev.dataTransfer.files.length) { fileInput.files = ev.dataTransfer.files; showFile(); }
-});
-
-form.addEventListener("submit", (ev) => {
-  ev.preventDefault();
-  if (!fileInput.files.length) { toast("Choose a sliced .gcode.3mf file first", true); return; }
-  const bar = $("#upload-progress"), btn = form.querySelector("button[type=submit]");
-  const xhr = new XMLHttpRequest();
-  xhr.open("POST", "/api/jobs");
-  xhr.upload.onprogress = (e) => {
-    if (e.lengthComputable) bar.firstElementChild.style.width = `${(e.loaded / e.total) * 100}%`;
-  };
-  const label = btn.textContent;
-  const done = () => { bar.classList.add("hidden"); btn.disabled = false; btn.textContent = label; };
-  xhr.onload = async () => {
-    done();
-    let data = {};
-    try { data = JSON.parse(xhr.responseText); } catch {}
-    if (xhr.status !== 200) { toast(data.detail || `Upload failed (${xhr.status})`, true); return; }
-    for (const id of data.job_ids) tokens[id] = data.token;
-    saveTokens();
-    fileInput.value = "";
-    form.uploader.value = "";
-    showFile();
-    // Nothing is queued yet: pick the printer and filament, then confirm.
-    drafts = data.jobs.slice();
-    draftTotal = drafts.length;
-    openJobDialog(drafts.shift(), true);
-  };
-  xhr.onerror = () => { done(); toast("Upload failed – network error", true); };
-  bar.classList.remove("hidden");
-  bar.firstElementChild.style.width = "0";
-  btn.disabled = true;
-  btn.textContent = "Uploading…";
-  xhr.send(new FormData(form));
-});
 
 refresh();
 setInterval(refresh, POLL_MS);
