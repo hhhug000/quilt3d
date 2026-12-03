@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block title %}Add a print · quilt3d{% endblock %}
+{% block content %}
+
+<div class="page-head">
+  <span class="eyebrow">Upload</span>
+  <h1>Add a print</h1>
+  <p>Slice your model, export a .gcode.3mf file, then drop it here</p>
+</div>
+
+<div class="upload-layout">
+  <form class="panel add" id="upload">
+    <div class="add-head">
+      <span class="material-symbols-rounded">upload_file</span>
+      <h2>Choose file</h2>
+    </div>
+    <label class="drop" id="drop">
+      <input type="file" name="file" accept=".3mf">
+      <span class="material-symbols-rounded drop-icon">folder_open</span>
+      <b id="drop-name">Drop a .gcode.3mf here</b>
+      <span id="drop-hint">or click to choose a file</span>
+    </label>
+    <label class="field"><span>Description</span>
+      <input type="text" name="uploader" maxlength="120" placeholder="What is it? e.g. Phone stand for Sam">
+    </label>
+    <input type="hidden" name="draft" value="1">
+    <div class="progress hidden" id="upload-progress"><i></i></div>
+    <button class="btn primary go" type="submit">Choose printer &amp; filament</button>
+  </form>
+
+  <div class="panel upload-steps">
+    <div class="add-head">
+      <span class="material-symbols-rounded">help</span>
+      <h2>How it works</h2>
+    </div>
+    <ol class="how">
+      <li>Slice your model in <b>Bambu Studio</b> or <b>OrcaSlicer</b>.</li>
+      <li>Go to <b>File → Export → Export plate sliced file</b> and save the <b>.gcode.3mf</b>.</li>
+      <li>Drop it here, fill in a description, then click <b>Choose printer &amp; filament</b>.</li>
+      <li>Pick the printer and assign your filament colours. Click <b>Save</b>.</li>
+      <li>Your job joins the queue — it'll print as soon as the printer is free.</li>
+    </ol>
+    <p class="hint">Max {{ max_mb }} MB per file. Multi-plate files create one queue entry per plate.</p>
+  </div>
+</div>
+
+<dialog id="ams-dialog">
+  <form method="dialog" id="ams-form">
+    <div class="dlg-head">
+      <img class="th" id="ams-thumb" alt="">
+      <div><h3 id="ams-title">Printer &amp; filament</h3><p id="ams-name"></p></div>
+    </div>
+    <div class="dlg-body">
+      <label class="field"><span>Printer</span><select id="ams-printer"></select></label>
+      <div id="ams-fils"></div>
+    </div>
+    <div class="dlg-foot">
+      <button type="button" class="btn link danger" id="ams-cancel-job">Remove from queue</button>
+      <span class="grow"></span>
+      <button value="close" class="btn" id="ams-close">Close</button>
+      <button type="button" class="btn primary" id="ams-save">Save</button>
+    </div>
+  </form>
+</dialog>
+{% endblock %}
+{% block scripts %}<script src="/static/app.js"></script>{% endblock %}

@@ -61,7 +61,15 @@ def back(url: str = "/admin") -> RedirectResponse:
 def index(request: Request):
     printers = [{"id": p["id"], "name": p["name"]} for p in db.list_printers() if p["enabled"]]
     return templates.TemplateResponse(request, "index.html", {
-        "printers": printers, "is_admin": is_admin(request), "max_mb": MAX_UPLOAD_MB,
+        "printers": printers, "is_admin": is_admin(request),
+    })
+
+
+@app.get("/upload")
+def upload_page(request: Request):
+    printers = [{"id": p["id"], "name": p["name"]} for p in db.list_printers() if p["enabled"]]
+    return templates.TemplateResponse(request, "upload.html", {
+        "printers": printers, "max_mb": MAX_UPLOAD_MB,
     })
 
 

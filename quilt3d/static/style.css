@@ -315,9 +315,8 @@ label.check { display: inline-flex; align-items: center; gap: 12px; cursor: poin
 .key { display: inline-block; width: 18px; height: 10px; border-radius: var(--r-full); margin-right: 7px; vertical-align: 0; }
 
 /* ---- Queue & history ------------------------------------------------------------ */
-.lower { display: grid; grid-template-columns: minmax(0, 1fr) 420px; gap: 32px; align-items: start; }
-.lower > section, .side > section { margin-top: 0; }
-.side { display: flex; flex-direction: column; gap: 32px; }
+/* ---- Upload page ---------------------------------------------------------------- */
+.upload-layout { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 24px; align-items: start; }
 .list { display: flex; flex-direction: column; gap: 4px; }
 .list > .job { display: grid; grid-template-columns: 60px minmax(0, 1fr) auto; gap: 16px; align-items: center; padding: 12px 18px 12px 12px;
                background: var(--sc); border-radius: var(--r-sm); }
@@ -507,7 +506,7 @@ dialog[open]::backdrop { animation: fade .25s var(--ease-std); }
 }
 
 /* ---- Responsive -------------------------------------------------------------------- */
-@media (max-width: 1150px) { .lower { grid-template-columns: 1fr; } }
+@media (max-width: 1150px) { .upload-layout { grid-template-columns: 1fr; } }
 @media (max-width: 860px) {
   .content { padding: 84px 24px 56px; }
   .page-head h1 { font-size: 40px; }

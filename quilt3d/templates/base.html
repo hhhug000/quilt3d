@@ -18,6 +18,9 @@
       <a href="/" class="drawer-item {% if request.url.path == '/' %}here{% endif %}" title="Printers">
         <span class="material-symbols-rounded">print</span>
       </a>
+      <a href="/upload" class="drawer-item {% if request.url.path == '/upload' %}here{% endif %}" title="Add a print">
+        <span class="material-symbols-rounded">upload_file</span>
+      </a>
       <a href="/admin" class="drawer-item {% if request.url.path.startswith('/admin') %}here{% endif %}" title="Admin">
         <span class="material-symbols-rounded">settings</span>
       </a>

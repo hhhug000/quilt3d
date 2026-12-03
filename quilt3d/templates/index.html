@@ -25,49 +25,21 @@
   <div class="panel timeline" id="timeline"></div>
 </section>
 
-<section class="lower">
-  <section>
-    <div class="head">
-      <span class="material-symbols-rounded">list</span>
-      <h2>Queue</h2>
-      <span id="queue-count"></span>
-    </div>
-    <div class="list" id="queue"></div>
-  </section>
-
-  <div class="side">
-    <form class="panel add" id="upload">
-      <div class="add-head">
-        <span class="material-symbols-rounded">upload_file</span>
-        <h2>Add a print</h2>
-      </div>
-      <label class="drop" id="drop">
-        <input type="file" name="file" accept=".3mf">
-        <span class="material-symbols-rounded drop-icon">folder_open</span>
-        <b id="drop-name">Drop a .gcode.3mf here</b>
-        <span id="drop-hint">or click to choose a file</span>
-      </label>
-      <label class="field"><span>Description</span>
-        <input type="text" name="uploader" maxlength="120" placeholder="What is it? e.g. Phone stand for Sam">
-      </label>
-      <input type="hidden" name="draft" value="1">
-      <div class="progress hidden" id="upload-progress"><i></i></div>
-      <button class="btn primary go" type="submit">Choose printer &amp; filament</button>
-      <ol class="how">
-        <li>Slice in <b>Bambu Studio</b> or <b>OrcaSlicer</b>.</li>
-        <li><b>File → Export → Export plate sliced file</b>.</li>
-        <li>Drop it here, then pick the printer and filament. Max {{ max_mb }} MB.</li>
-      </ol>
-    </form>
-
-    <section class="past">
-      <div class="head">
-        <span class="material-symbols-rounded">history</span>
-        <h2>Recently finished</h2>
-      </div>
-      <div class="list" id="history"></div>
-    </section>
+<section>
+  <div class="head">
+    <span class="material-symbols-rounded">list</span>
+    <h2>Queue</h2>
+    <span id="queue-count"></span>
   </div>
+  <div class="list" id="queue"></div>
+</section>
+
+<section>
+  <div class="head">
+    <span class="material-symbols-rounded">history</span>
+    <h2>Recently finished</h2>
+  </div>
+  <div class="list" id="history"></div>
 </section>
 
 <dialog id="ams-dialog">
