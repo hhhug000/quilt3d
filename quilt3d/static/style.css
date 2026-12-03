@@ -47,6 +47,10 @@
   --r-xs: 8px; --r-sm: 12px; --r-md: 16px; --r-lg: 20px; --r-xl: 28px; --r-full: 9999px;
   --rail-w: 76px;
   --gap: 8px;
+  /* motion: springy overshoot for things that move, a softer curve for colour */
+  --spring: cubic-bezier(.34, 1.56, .64, 1);
+  --spring-soft: cubic-bezier(.22, 1.3, .36, 1);
+  --ease-std: cubic-bezier(.2, 0, 0, 1);
   color-scheme: dark;
 }
 
@@ -193,14 +197,13 @@ label.check { display: inline-flex; align-items: center; gap: 12px; cursor: poin
 .printers { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 16px; align-items: start; }
 .printers > .empty { grid-column: 1 / -1; }
 .printer { position: relative; display: flex; flex-direction: column; background: var(--sc); border-radius: var(--r-xl);
-           box-shadow: 0 0 0 2px color-mix(in srgb, var(--st, transparent) 70%, transparent); transition: box-shadow .3s; }
-.printer.s-print { animation: pulse 2.6s ease-in-out infinite; }
-@keyframes pulse {
-  0%, 100% { box-shadow: 0 0 0 2px color-mix(in srgb, var(--st-print) 55%, transparent), 0 0 0 0 transparent; }
-  50%      { box-shadow: 0 0 0 2px var(--st-print), 0 0 26px 2px color-mix(in srgb, var(--st-print) 35%, transparent); }
-}
-.printer.s-error { box-shadow: 0 0 0 2px var(--st-error), 0 0 22px color-mix(in srgb, var(--st-error) 22%, transparent); }
-@media (prefers-reduced-motion: reduce) { .printer.s-print { animation: none; } }
+           box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--st, transparent) 55%, transparent); }
+/* state is a plain outline; only "needs attention" gets a full-strength one */
+.printer.s-error { box-shadow: 0 0 0 2px var(--st-error); }
+.printer.s-off { box-shadow: none; }
+/* printing: the dot in the state chip breathes instead of the whole card glowing */
+.printer.s-print .ov .chip::before { animation: breathe 1.8s var(--ease-std) infinite; }
+@keyframes breathe { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(.55); opacity: .55; } }
 
 /* camera / preview, inset in the card like M3 media */
 .cam { position: relative; margin: 8px 8px 0; aspect-ratio: 16 / 10; background: var(--chamber); border-radius: var(--r-lg); overflow: hidden; }
@@ -232,7 +235,12 @@ label.check { display: inline-flex; align-items: center; gap: 12px; cursor: poin
 .cam .inset img { width: 100%; height: 100%; object-fit: contain; }
 .cam .pct { position: absolute; right: 16px; bottom: 14px; font: 500 36px/1 var(--font); color: #fff; text-shadow: 0 2px 10px rgba(0,0,0,.8); font-variant-numeric: tabular-nums; }
 .cam .bar { position: absolute; left: 14px; right: 14px; bottom: 6px; height: 4px; border-radius: 2px; background: rgba(255,255,255,.14); overflow: hidden; }
-.cam .bar i { display: block; height: 100%; border-radius: 2px; background: var(--st, var(--st-print)); transition: width 1s ease-out; }
+.cam .bar i { display: block; height: 100%; border-radius: 2px; background: var(--st, var(--st-print)); transition: width 1.2s var(--spring-soft); }
+.cam .camnote { position: absolute; left: 12px; top: 48px; max-width: calc(100% - 24px); display: inline-flex; align-items: center; gap: 7px;
+                padding: 5px 12px 5px 9px; border-radius: var(--r-full); background: rgba(19,18,24,.78); backdrop-filter: blur(10px);
+                color: var(--warn); font: 500 12px/1.35 var(--font); }
+.cam .camnote .material-symbols-rounded { font-size: 16px; }
+.cam .camnote span:last-child { overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 
 .pbody { display: flex; flex-direction: column; gap: 16px; padding: 18px 22px 22px; flex: 1; }
 .ptitle { display: flex; align-items: baseline; gap: 10px; }
@@ -355,15 +363,15 @@ label.check { display: inline-flex; align-items: center; gap: 12px; cursor: poin
 .drop.has { outline-style: solid; outline-color: var(--primary); }
 .drop input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 .progress { height: 6px; background: var(--sc-highest); border-radius: 3px; overflow: hidden; }
-.progress i { display: block; height: 100%; width: 0; background: var(--primary); transition: width .2s; border-radius: 3px; }
+.progress i { display: block; height: 100%; width: 0; background: var(--primary); transition: width .4s var(--spring-soft); border-radius: 3px; }
 .how { margin: 0; padding-left: 20px; font-size: 13px; color: var(--on-surface-var); line-height: 1.7; }
 .how b { color: var(--on-surface); font-weight: 500; }
 
 /* ---- Snackbar --------------------------------------------------------------------- */
-#toast { position: fixed; left: 50%; bottom: 28px; transform: translate(-50%, 20px); padding: 14px 22px; border-radius: var(--r-sm); background: var(--on-surface);
-         color: #312f36; font: 500 14px var(--font); opacity: 0; transition: opacity .2s, transform .2s; pointer-events: none; max-width: 90vw; z-index: 100;
+#toast { position: fixed; left: 50%; bottom: 28px; transform: translate(-50%, 30px) scale(.85); padding: 14px 22px; border-radius: var(--r-sm); background: var(--on-surface);
+         color: #312f36; font: 500 14px var(--font); opacity: 0; transition: opacity .2s, transform .45s var(--spring); pointer-events: none; max-width: 90vw; z-index: 100;
          box-shadow: 0 8px 28px rgba(0,0,0,.5); }
-#toast.show { opacity: 1; transform: translate(-50%, 0); }
+#toast.show { opacity: 1; transform: translate(-50%, 0) scale(1); }
 #toast.err  { background: var(--error-container); color: var(--on-error-container); }
 
 /* ---- Printer & filament dialog ------------------------------------------------------ */
@@ -407,7 +415,7 @@ dialog::backdrop { background: rgba(5,5,10,.6); backdrop-filter: blur(4px); }
 .login-logo .material-symbols-rounded { font-size: 30px; color: var(--on-primary-container); font-variation-settings: 'FILL' 1; }
 
 .aprinter { padding: 0; background: var(--sc); border-radius: var(--r-xl); box-shadow: 0 0 0 2px color-mix(in srgb, var(--st, transparent) 40%, transparent); }
-.aprinter.s-error { box-shadow: 0 0 0 2px var(--st-error), 0 0 18px color-mix(in srgb, var(--st-error) 18%, transparent); }
+.aprinter.s-error { box-shadow: 0 0 0 2px var(--st-error); }
 .aprinter + .aprinter { margin-top: 10px; }
 .aprinter summary { display: flex; align-items: center; gap: 14px; padding: 18px 24px; cursor: pointer; list-style: none; flex-wrap: wrap; border-radius: var(--r-xl); transition: background .15s; }
 .aprinter[open] summary { border-radius: var(--r-xl) var(--r-xl) 0 0; }
@@ -439,6 +447,54 @@ dialog::backdrop { background: rgba(5,5,10,.6); backdrop-filter: blur(4px); }
 .table select { width: auto; min-height: 34px; padding: 4px 12px; font-size: 13px; background: var(--sc-highest); }
 .table .acts { display: flex; gap: 6px; justify-content: flex-end; }
 .table .acts form { display: contents; }
+
+/* ---- Motion: goopy, Material 3 Expressive style ----------------------------------------
+   Controls squish when pressed and their corners morph (pill -> rounded square), things
+   spring in with a little overshoot, hover lifts are springy. */
+.btn, .pick, .drawer-item, .chip, .tray, .hres .x, .cam .info, .stat, .facts > span {
+  transition: transform .45s var(--spring), border-radius .45s var(--spring), background .2s var(--ease-std),
+              color .2s var(--ease-std), box-shadow .25s var(--ease-std), filter .2s var(--ease-std); }
+.btn:active:not(:disabled), .pick:active:not(:disabled), .hres .x:active { transform: scale(.93); border-radius: var(--r-sm); transition-duration: .12s; }
+.btn.big:active:not(:disabled) { transform: scale(.97, .92); border-radius: var(--r-lg); }
+.drawer-item:hover { transform: scale(1.08); }
+.drawer-item:active { transform: scale(.86); border-radius: var(--r-sm); transition-duration: .12s; }
+.drawer-item.here { animation: pop-in .6s var(--spring) backwards; }
+.pick[aria-pressed=true] { animation: squish .5s var(--spring); }
+.stat:hover { transform: translateY(-3px) scale(1.015); }
+.cam .info:hover { transform: scale(1.15); }
+
+.printer, .aprinter { transition: transform .5s var(--spring), box-shadow .3s var(--ease-std); }
+.printer:hover { transform: translateY(-4px); }
+.cam { transition: border-radius .5s var(--spring); }
+.printer:hover .cam { border-radius: var(--r-xl); }
+
+/* entrances: page content springs in once on load */
+.content > * { animation: rise .7s var(--spring-soft) backwards; }
+.content > *:nth-child(2) { animation-delay: .05s; } .content > *:nth-child(3) { animation-delay: .1s; }
+.content > *:nth-child(4) { animation-delay: .15s; } .content > *:nth-child(n+5) { animation-delay: .2s; }
+.printers > .printer { animation: pop-in .65s var(--spring) backwards; }
+.printers > .printer:nth-child(2) { animation-delay: .06s; } .printers > .printer:nth-child(3) { animation-delay: .12s; }
+.printers > .printer:nth-child(n+4) { animation-delay: .18s; }
+.summary > .stat { animation: pop-in .6s var(--spring) backwards; }
+.summary > .stat:nth-child(2) { animation-delay: .04s; } .summary > .stat:nth-child(3) { animation-delay: .08s; }
+.summary > .stat:nth-child(n+4) { animation-delay: .12s; }
+.aprinter[open] .inner { animation: drop .5s var(--spring-soft); }
+
+dialog[open] { animation: dialog-in .55s var(--spring); }
+dialog[open]::backdrop { animation: fade .25s var(--ease-std); }
+.drop.over { transform: scale(1.03); }
+.drop { transition: transform .45s var(--spring), background .15s, outline-color .15s; }
+
+@keyframes rise      { from { opacity: 0; transform: translateY(18px); } }
+@keyframes pop-in    { from { opacity: 0; transform: scale(.82); } }
+@keyframes squish    { 0% { transform: scale(1); } 30% { transform: scale(1.08, .9); } 60% { transform: scale(.96, 1.04); } }
+@keyframes drop      { from { opacity: 0; transform: translateY(-10px) scaleY(.94); transform-origin: top; } }
+@keyframes dialog-in { from { opacity: 0; transform: translateY(24px) scale(.88); border-radius: 60px; } }
+@keyframes fade      { from { opacity: 0; } }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+}
 
 /* ---- Responsive -------------------------------------------------------------------- */
 @media (max-width: 1150px) { .lower { grid-template-columns: 1fr; } }
