@@ -4,7 +4,7 @@ services:
     container_name: quilt3d
     restart: unless-stopped
     ports:
-      - "8001:8000"
+      - "8000:8000"
     environment:
       QUILT_ADMIN_PASSWORD: change-me
     volumes:
