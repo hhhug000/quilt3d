@@ -30,8 +30,18 @@ def trays(state: dict) -> list[dict]:
                 "type": ttype,
                 "color": f"#{color[:6]}" if ttype and color else "",
                 "loaded": bool(ttype),
+                # Bambu RFID spools report what's left; -1 means unknown (third-party spools).
+                "remain": _int(t.get("remain"), -1),
+                "spool_g": _int(t.get("tray_weight"), 0),
             })
     return out
+
+
+def _int(v, default: int) -> int:
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return default
 
 
 def _rgb(c: str) -> tuple[int, int, int]:

@@ -178,3 +178,29 @@ def check_draft_submission(user_id: int, job: dict) -> str | None:
     if error := _check_items(effective, [item]):
         return error
     return _check_period_quotas(user_id, effective, [item], time.time())
+
+
+def summary(user_id: int, now: float | None = None) -> list[dict]:
+    """A user's limits and how much of each they've used, for their account page."""
+    now = time.time() if now is None else now
+    eff = effective_for_user(user_id)
+    cancel_mode = db.get_setting("cancelled_job_limits", "full")
+    if cancel_mode not in CANCEL_MODES:
+        cancel_mode = "full"
+    starts = [period_start(now, "day")] + [period_start(now, c["period"]) for c in eff["print_hours"]]
+    usage = db.quota_usage_since(user_id, min(starts))
+    out = []
+    if eff["prints_per_day"] is not None:
+        start = period_start(now, "day")
+        used = sum(_event_usage(e, cancel_mode)[0] for e in usage if e["submitted_at"] >= start)
+        out.append({"label": "Prints today", "used": used, "limit": eff["prints_per_day"], "unit": ""})
+    for c in eff["print_hours"]:
+        start = period_start(now, c["period"])
+        used = sum(_event_usage(e, cancel_mode)[1] for e in usage if e["submitted_at"] >= start)
+        out.append({"label": f"Print hours this {c['period']}", "used": used, "limit": c["hours"], "unit": "h"})
+    if eff["max_queued_jobs"] is not None:
+        out.append({"label": "Prints waiting in the queue", "used": db.count_user_open_jobs(user_id),
+                    "limit": eff["max_queued_jobs"], "unit": ""})
+    if eff["max_grams_per_print"] is not None:
+        out.append({"label": "Largest print allowed", "used": None, "limit": eff["max_grams_per_print"], "unit": "g"})
+    return out

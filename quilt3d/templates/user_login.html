@@ -10,6 +10,7 @@
     <p class="muted" style="margin-top:4px;font-size:14px">quilt3d print management</p>
   </div>
   {% if error %}<p class="flash error">{{ error }}</p>{% endif %}
+  <input type="hidden" name="next" value="{{ next or '/' }}">
   <label class="field"><span>Username</span>
     <input type="text" name="username" autofocus required autocomplete="username">
   </label>

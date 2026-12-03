@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% block title %}{{ user.display_name }} · quilt3d{% endblock %}
+{% block content %}
+
+<div class="page-head account-head">
+  <span class="account-avatar">{{ user.display_name[0]|upper }}</span>
+  <div>
+    <span class="eyebrow">Your account</span>
+    <h1>{{ user.display_name }}</h1>
+    <p>{% if username %}{{ username }} · {% endif %}{{ "Admin · " if user.is_admin }}printing since {{ stats.member_since|day }}</p>
+  </div>
+  <div class="account-actions">
+    {% if admin %}<a class="btn" href="/admin"><span class="material-symbols-rounded">settings</span>Admin</a>{% endif %}
+    <form method="post" action="/user/logout"><button class="btn"><span class="material-symbols-rounded">logout</span>Log out</button></form>
+  </div>
+</div>
+
+<div class="summary account-stats">
+  <div class="stat hero"><span class="material-symbols-rounded">task_alt</span><b>{{ stats.done }}</b><span>prints finished</span></div>
+  <div class="stat"><span class="material-symbols-rounded">schedule</span><b>{{ "%.1f"|format(stats.hours) if stats.hours < 100 else stats.hours|round|int }}</b><span>hours of printing</span></div>
+  <div class="stat"><span class="material-symbols-rounded">conversion_path</span><b>{{ "%.2f kg"|format(stats.grams / 1000) if stats.grams >= 1000 else stats.grams|round|int ~ " g" }}</b><span>filament used</span></div>
+  <div class="stat"><span class="material-symbols-rounded">verified</span><b>{{ stats.success ~ "%" if stats.success is not none else "–" }}</b><span>success rate</span></div>
+  <div class="stat"><span class="material-symbols-rounded">hourglass_top</span><b>{{ stats.waiting + stats.printing }}</b><span>{{ "printing now · " if stats.printing }}waiting or printing</span></div>
+  <div class="stat"><span class="material-symbols-rounded">print</span><b class="small-b">{{ stats.favourite or "–" }}</b><span>favourite printer</span></div>
+</div>
+
+<section class="lower account-lower">
+  <section>
+    <div class="head">
+      <span class="material-symbols-rounded">history</span>
+      <h2>Your prints</h2>
+      <span>{{ stats.total }} in total{% if stats.failed or stats.cancelled %} · {{ stats.failed }} failed · {{ stats.cancelled }} cancelled{% endif %}</span>
+    </div>
+    {% if recent %}
+    <div class="list">
+      {% for j in recent %}
+      <div class="job">
+        {% if j.has_thumb %}<img class="th" src="/thumbs/{{ j.id }}.png" alt="">{% else %}<div class="th"></div>{% endif %}
+        <div>
+          <div class="t">{{ j.uploader or j.original_name }}</div>
+          <div class="m"><span>{{ j.original_name }}</span>{% if j.printer_id %}<span>{{ printer_names.get(j.printer_id, "") }}</span>{% endif %}<span>{{ (j.finished_at or j.created_at)|when }}</span></div>
+        </div>
+        <span class="res {{ 'done' if j.status == 'done' else 'failed' if j.status in ('failed', 'cancelled') }}">{{ j.status }}</span>
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <div class="empty-state"><b>No prints yet</b>Anything you add while logged in shows up here. <a href="/upload">Add a print</a></div>
+    {% endif %}
+  </section>
+
+  <div class="side">
+    <section>
+      <div class="head">
+        <span class="material-symbols-rounded">speed</span>
+        <h2>Your limits</h2>
+      </div>
+      <div class="panel limits">
+        {% for l in limits %}
+        <div class="limit">
+          <div class="limit-row"><span>{{ l.label }}</span>
+            <b>{% if l.used is not none %}{{ "%g"|format(l.used|round(1)) }}{{ l.unit }} / {% endif %}{{ "%g"|format(l.limit) }}{{ l.unit }}</b></div>
+          {% if l.used is not none %}
+          {% set pct = [100, (100 * l.used / l.limit) if l.limit else 100]|min %}
+          <div class="progress limit-bar {{ 'full' if pct >= 100 }}"><i style="width: {{ pct }}%"></i></div>
+          {% endif %}
+        </div>
+        {% else %}
+        <p class="muted small">No limits on your account. Print away.</p>
+        {% endfor %}
+        {% if not user.can_print %}<p class="flash warn">Printing is turned off for your account. Ask an admin.</p>{% endif %}
+      </div>
+    </section>
+  </div>
+</section>
+{% endblock %}

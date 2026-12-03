@@ -21,24 +21,21 @@
       <a href="/upload" class="drawer-item {% if request.url.path == '/upload' %}here{% endif %}" title="Add a print">
         <span class="material-symbols-rounded">upload_file</span>
       </a>
+      <a href="/account" class="drawer-item {% if request.url.path in ('/account', '/login', '/register') %}here{% endif %}{% if user %} drawer-avatar{% endif %}"
+         title="{{ user.display_name if user else 'Account · log in' }}">
+        {% if user %}{{ user.display_name[0]|upper }}{% else %}<span class="material-symbols-rounded">person</span>{% endif %}
+      </a>
       <a href="/admin" class="drawer-item {% if request.url.path.startswith('/admin') %}here{% endif %}" title="Admin">
         <span class="material-symbols-rounded">settings</span>
       </a>
     </div>
     <div class="drawer-foot">
       {% if user %}
-      <span class="drawer-item drawer-avatar" title="{{ user.display_name }}">
-        {{ user.display_name[0]|upper }}
-      </span>
       <form method="post" action="/user/logout">
         <button class="drawer-item" title="Log out {{ user.display_name }}">
           <span class="material-symbols-rounded">logout</span>
         </button>
       </form>
-      {% elif not request.session.get('admin') %}
-      <a href="/login" class="drawer-item {% if request.url.path == '/login' %}here{% endif %}" title="Log in">
-        <span class="material-symbols-rounded">login</span>
-      </a>
       {% endif %}
       {% if request.session.get('admin') %}
       <form method="post" action="/admin/logout">
@@ -97,6 +94,8 @@
     });
   </script>
   <script>
+    // Entrance animations play once; content swapped in later shouldn't spring in again.
+    setTimeout(() => document.body.classList.add("settled"), 1200);
     (function tick() {
       const clock = document.getElementById("clock");
       const dateEl = document.getElementById("clock-date");
