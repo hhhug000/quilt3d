@@ -85,25 +85,74 @@ function makeCard() {
   const el = document.createElement("article");
   el.innerHTML = `<div class="cam"><div class="fallback"></div><img class="feed" alt="" hidden><div class="ov"></div></div><div class="pbody"></div>`;
   el._feed = $(".feed", el);
-  // The feed sits on top of the fallback; until frames arrive it's transparent.
-  el._feed.addEventListener("error", () => {
-    if (!el._camSrc) return;
-    el._feed.hidden = true;
-    clearTimeout(el._retry);
-    el._retry = setTimeout(() => {
-      if (el._camSrc) { el._feed.hidden = false; el._feed.src = `${el._camSrc}?t=${Date.now()}`; }
-    }, 15000);
-  });
   return el;
 }
 
+// The camera is an MJPEG stream. Read it with fetch() rather than pointing an <img> at it:
+// an <img> on an endless stream keeps the page "loading" forever (Firefox's
+// "Transferring data from…"), while fetch() runs in the background.
 function syncCamera(el, p) {
   const want = p.camera && !document.hidden ? p.camera : null;
   if (want === (el._camSrc || null)) return;
   el._camSrc = want;
-  el._feed.hidden = !want;
+  if (el._camCtl) el._camCtl.abort();
   clearTimeout(el._retry);
-  el._feed.src = want ? `${want}?t=${Date.now()}` : BLANK;  // BLANK also closes an open stream
+  el._camCtl = null;
+  el._feed.hidden = true;
+  if (want) camLoop(el, want);
+}
+
+async function camLoop(el, url) {
+  const ctl = (el._camCtl = new AbortController());
+  try {
+    const res = await fetch(`${url}?t=${Date.now()}`, { signal: ctl.signal, cache: "no-store" });
+    if (!res.ok || !res.body) throw new Error(res.status);
+    const reader = res.body.getReader();
+    let buf = new Uint8Array(0);
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const joined = new Uint8Array(buf.length + value.length);
+      joined.set(buf); joined.set(value, buf.length);
+      buf = joined;
+      // Each part: "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: N\r\n\r\n" + N bytes
+      for (;;) {
+        const end = findBytes(buf, HDR_END);
+        if (end < 0) break;
+        const head = new TextDecoder().decode(buf.subarray(0, end));
+        const len = parseInt((head.match(/content-length:\s*(\d+)/i) || [])[1], 10);
+        const start = end + 4;
+        if (!len) { buf = buf.slice(start); continue; }
+        if (buf.length < start + len) break;
+        showFrame(el, buf.slice(start, start + len));
+        buf = buf.slice(start + len);
+      }
+    }
+  } catch (e) {
+    if (ctl.signal.aborted) return;
+  }
+  if (ctl.signal.aborted || el._camCtl !== ctl) return;
+  // Stream dropped (printer asleep, camera busy...): try again shortly.
+  el._feed.hidden = true;
+  el._retry = setTimeout(() => { if (el._camSrc === url && el._camCtl === ctl) camLoop(el, url); }, 10000);
+}
+
+const HDR_END = new Uint8Array([13, 10, 13, 10]);
+function findBytes(hay, needle) {
+  outer: for (let i = 0; i <= hay.length - needle.length; i++) {
+    for (let k = 0; k < needle.length; k++) if (hay[i + k] !== needle[k]) continue outer;
+    return i;
+  }
+  return -1;
+}
+
+function showFrame(el, bytes) {
+  const url = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }));
+  const old = el._frameUrl;
+  el._frameUrl = url;
+  el._feed.src = url;
+  el._feed.hidden = false;
+  if (old) URL.revokeObjectURL(old);
 }
 
 function renderOverlay(el, p) {
