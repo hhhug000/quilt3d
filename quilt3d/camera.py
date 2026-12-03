@@ -170,6 +170,8 @@ class Camera:
             Camera._tls_verify_unsupported = True
             log.info("this ffmpeg doesn't take -tls_verify; retrying without it")
             return self._run_rtsp()
+        if "Unable to create decoder" in err or ("decoder" in err and "h264" in err.lower()):
+            raise ConnectionError("This server's ffmpeg can't decode H.264 video. On Fedora, swap ffmpeg-free for the full ffmpeg from RPM Fusion")
         if "401" in err or "Unauthorized" in err:
             raise ConnectionError("The printer refused the access code. It changes when LAN mode is toggled, so re-enter it in admin")
         if "refused" in err or "timed out" in err.lower() or "No route" in err:
