@@ -143,7 +143,7 @@
             </label>
           </div>
           <div class="admin-printer-defaults">
-            <p class="hint">Choose printer access for new accounts. Leave all unchecked to allow every printer.</p>
+            <p class="hint">Printers new accounts can use. Unticked printers are off limits; with none ticked, new accounts can't print until you give them access.</p>
             <div class="admin-choice-grid">
               {% for p in printers %}
               <label class="check">
@@ -163,6 +163,29 @@
         <button class="btn primary">Save settings</button>
       </div>
     </form>
+  </div>
+
+  <div class="panel admin-accounts">
+    <div class="admin-card-title">
+      <span class="material-symbols-rounded">admin_panel_settings</span>
+      <div><h3>Admin accounts</h3>
+        <p>People who can open this page by logging in to their own account. The admin password keeps working as a backup.</p></div>
+    </div>
+    <div class="admin-account-list">
+      {% for u in users %}
+      <div class="admin-account-row">
+        <span class="user-avatar">{{ u.display_name[0]|upper }}</span>
+        <div class="grow"><b>{{ u.display_name }}</b><span class="muted small">{{ pw_usernames.get(u.id, "") }}</span></div>
+        {% if u.is_admin %}<span class="chip admin-role">Admin</span>{% endif %}
+        <form method="post" action="/admin/users/{{ u.id }}/toggle-admin"
+              {% if u.is_admin %}onsubmit='return confirm({{ ("Remove admin access from " ~ u.display_name ~ "?")|tojson }})'{% endif %}>
+          <button class="btn sm {{ 'danger' if u.is_admin }}">{{ "Remove admin" if u.is_admin else "Make admin" }}</button>
+        </form>
+      </div>
+      {% else %}
+      <p class="muted small">No accounts yet. Create one under Users below, or turn on self-registration.</p>
+      {% endfor %}
+    </div>
   </div>
 </section>
 
@@ -210,7 +233,7 @@
   </details>
 </section>
 
-<section style="margin-top:0">
+<section>
   <div class="head">
     <span class="material-symbols-rounded">print</span>
     <h2>Printers</h2>
@@ -283,6 +306,30 @@
       </div>
       {% endif %}
 
+      <form method="post" action="/admin/printers/{{ p.id }}/spools" class="spools">
+        <div class="spools-head">
+          <span class="material-symbols-rounded">conversion_path</span>
+          <div><h4>Filament left</h4>
+            <p class="muted small">Grams on each spool. Prints take off what they use as they go; a new spool in the slot clears the amount.</p></div>
+        </div>
+        <div class="spool-grid">
+          {% for t in spool_slots[p.id] %}
+          <div class="spool{{ ' empty' if not t.loaded }}">
+            <span class="sw" style="background:{{ t.color or 'transparent' }}"></span>
+            <div class="spool-name"><b>{{ t.label }}</b><span>{{ t.type or ("Empty" if not t.loaded else "External") }}</span></div>
+            {% if t.loaded %}
+            <input type="hidden" name="type_{{ t.label }}" value="{{ t.type }}">
+            <input type="hidden" name="color_{{ t.label }}" value="{{ t.color }}">
+            <label class="spool-g"><input type="number" name="grams_{{ t.label }}" min="0" max="5000" step="1" value="{{ t.grams }}"
+                   placeholder="{{ t.rfid ~ '% RFID' if t.rfid is not none else '–' }}" aria-label="Grams left in {{ t.label }}"><span>g</span></label>
+            <button type="button" class="btn sm" onclick="this.previousElementSibling.querySelector('input').value=1000">New 1 kg</button>
+            {% endif %}
+          </div>
+          {% endfor %}
+        </div>
+        <div class="actions"><button class="btn primary sm">Save filament</button></div>
+      </form>
+
       <form method="post" action="/admin/printers/{{ p.id }}/edit" class="form-grid">
         <label class="field"><span>Name</span><input name="name" value="{{ p.name }}" required></label>
         <label class="field"><span>IP address</span><input name="ip" value="{{ p.ip }}" required></label>
@@ -320,6 +367,7 @@
       <div class="checks">
         <label class="check"><input type="checkbox" name="use_ams" value="1"> Print from AMS</label>
         <label class="check"><input type="checkbox" name="camera" value="1" checked> Show camera</label>
+        <label class="check"><input type="checkbox" name="grant_all" value="1" checked> Every account can use it</label>
       </div>
       <div><button class="btn primary">Add printer</button></div>
     </form>
@@ -349,7 +397,7 @@
         <td>
           {% if j.status == "queued" %}
           <form method="post" action="/admin/jobs/{{ j.id }}/target">
-            <select name="target_printer" onchange="this.form.submit()">
+            <select name="target_printer" onchange="this.form.requestSubmit()">
               <option value="">Any</option>
               {% for p in printers %}<option value="{{ p.id }}" {% if j.target_printer == p.id %}selected{% endif %}>{{ p.name }}</option>{% endfor %}
             </select>
@@ -431,7 +479,7 @@
         <td><span class="chip {{ 'admin-role' if u.is_admin else 'ghost' }}">{{ "Admin" if u.is_admin else "User" }}</span></td>
         <td><span class="chip {{ 'ok' if u.can_print else 'warn' }}">{{ "Allowed" if u.can_print else "Revoked" }}</span></td>
         <td>{{ user_group_ids.get(u.id, [])|length }}</td>
-        <td>{{ "All printers" if not u_printers else u_printers|length ~ " selected" }}</td>
+        <td>{% if u.is_admin %}All (admin){% elif not u_printers %}<span class="chip warn">None</span>{% elif u_printers|length >= printers|length %}All printers{% else %}{{ u_printers|length }} of {{ printers|length }}{% endif %}</td>
         <td class="user-actions">
           <button class="btn sm" type="button" data-open-user="user-dialog-{{ u.id }}"
                   aria-haspopup="dialog" aria-controls="user-dialog-{{ u.id }}"
@@ -518,7 +566,7 @@
         {% if printers %}
         <section class="user-manage-card wide">
           <div class="user-manage-title"><span class="material-symbols-rounded">device_hub</span><h3>Printer access</h3></div>
-          <p class="hint">Leave all unchecked for no restriction (access to every printer).</p>
+          <p class="hint">Tick the printers this account can use. None ticked means they can't print.{% if u.is_admin %} As an admin they can use every printer anyway.{% endif %}</p>
           <form method="post" action="/admin/users/{{ u.id }}/printers" class="user-manage-form">
             <div class="admin-choice-grid">
               {% for p in printers %}
@@ -590,19 +638,64 @@
   </form>
 </dialog>
 <script>
-  document.querySelectorAll("[data-open-user]").forEach((button) => {
-    button.addEventListener("click", () => {
-      document.getElementById(button.dataset.openUser).showModal();
+  // Delegated, so they keep working after a form refreshes the page content in place.
+  document.addEventListener("click", (ev) => {
+    const open = ev.target.closest("[data-open-user]");
+    if (open) document.getElementById(open.dataset.openUser).showModal();
+    const close = ev.target.closest("[data-close-user]");
+    if (close) close.closest("dialog").close();
+    if (ev.target.matches && ev.target.matches(".admin-user-dialog")) ev.target.close();
+  });
+
+  // Admin forms post in the background: the page content refreshes in place and the
+  // result shows as a toast, instead of reloading the page with a banner at the top.
+  (function () {
+    const toastEl = document.getElementById("toast");
+    function toast(msg, bad) {
+      toastEl.textContent = msg;
+      toastEl.className = "show" + (bad ? " err" : "");
+      clearTimeout(toastEl._t);
+      toastEl._t = setTimeout(() => (toastEl.className = ""), bad ? 6000 : 3500);
+    }
+    document.addEventListener("submit", async (ev) => {
+      const form = ev.target;
+      if (ev.defaultPrevented || (form.method || "").toLowerCase() !== "post" || form.dataset.reload !== undefined) return;
+      if (!new URL(form.action, location.href).pathname.startsWith("/admin/") || form.action.endsWith("/admin/logout")) return;
+      ev.preventDefault();
+      const btn = ev.submitter;
+      if (btn) btn.disabled = true;
+      let res;
+      try {
+        res = await fetch(form.action, { method: "POST", body: new FormData(form, btn) });
+      } catch {
+        if (btn) btn.disabled = false;
+        toast("Couldn't reach the server", true);
+        return;
+      }
+      if (!res.ok) {
+        if (btn) btn.disabled = false;
+        let msg = `Something went wrong (${res.status})`;
+        try { msg = (await res.json()).detail || msg; } catch {}
+        toast(msg, true);
+        return;
+      }
+      const url = new URL(res.url);
+      if (!url.pathname.startsWith("/admin") || url.pathname.startsWith("/admin/login")) { location.href = res.url; return; }
+      const doc = new DOMParser().parseFromString(await res.text(), "text/html");
+      const fresh = doc.querySelector("main.content");
+      if (!fresh) { location.reload(); return; }
+      // Keep what was open: expanded panels and the dialog being used.
+      const openDetails = [...document.querySelectorAll("main.content details[open][id]")].map((d) => d.id);
+      const openDialog = document.querySelector("main.content dialog[open][id]")?.id;
+      const flash = fresh.querySelector(".flash");
+      if (flash) flash.remove();
+      document.querySelector("main.content").replaceChildren(...fresh.childNodes);
+      openDetails.forEach((id) => { const d = document.getElementById(id); if (d) d.open = true; });
+      if (openDialog) document.getElementById(openDialog)?.showModal();
+      if (flash) toast(flash.textContent.trim(), flash.classList.contains("error") || flash.classList.contains("warn"));
+      else if (res.ok) toast("Saved");
     });
-  });
-  document.querySelectorAll("[data-close-user]").forEach((button) => {
-    button.addEventListener("click", () => button.closest("dialog").close());
-  });
-  document.querySelectorAll(".admin-user-dialog").forEach((dialog) => {
-    dialog.addEventListener("click", (event) => {
-      if (event.target === dialog) dialog.close();
-    });
-  });
+  })();
 
   // Leaving the admin page asks whether to log out on the way.
   (function () {

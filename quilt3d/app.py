@@ -18,7 +18,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from . import auth, db, limits, threemf
 from .bambu import probe
 from .config import ADMIN_PASSWORD, MAX_UPLOAD_MB, SECRET_KEY, THUMB_DIR, UPLOAD_DIR
-from .manager import compatible, manager
+from .manager import compatible, manager, spool_matches
 from .threemf import MODELS
 
 log = logging.getLogger(__name__)
@@ -37,6 +37,17 @@ app.add_middleware(SessionMiddleware, secret_key=SECRET_KEY, session_cookie="qui
                    same_site="strict", max_age=7 * 24 * 3600)
 app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 templates = Jinja2Templates(directory=HERE / "templates")
+
+
+def _when(ts: float | None) -> str:
+    if not ts:
+        return ""
+    t = time.localtime(ts)
+    return time.strftime("%-d %b, %H:%M" if t.tm_year == time.localtime().tm_year else "%-d %b %Y", t)
+
+
+templates.env.filters["when"] = _when
+templates.env.filters["day"] = lambda ts: time.strftime("%-d %B %Y", time.localtime(ts)) if ts else ""
 
 
 def current_user(request: Request) -> dict | None:
@@ -127,6 +138,8 @@ def api_upload(
         raise HTTPException(403, "You need to log in to add prints")
     if user and not user["can_print"]:
         raise HTTPException(403, "Your printing privileges have been revoked")
+    if user and not is_admin(request) and db.get_user_allowed_printers(user["id"]) == []:
+        raise HTTPException(403, "Your account doesn't have access to any printers yet. Ask an admin.")
     name = Path(file.filename or "upload.gcode.3mf").name
     if not name.lower().endswith(".3mf"):
         raise HTTPException(400, "Upload a sliced .gcode.3mf file")
@@ -360,14 +373,53 @@ def user_login_form(request: Request):
                 registration_enabled=db.get_setting("self_registration_enabled", "0") == "1")
 
 
+def _safe_next(url: str) -> str:
+    return url if url.startswith("/") and not url.startswith("//") else "/"
+
+
 @app.post("/login")
-def user_login(request: Request, username: str = Form(...), password: str = Form(...)):
+def user_login(request: Request, username: str = Form(...), password: str = Form(...), next: str = Form("/")):
     user = auth.authenticate_password(username, password)
     if not user:
-        return tmpl(request, "user_login.html", status_code=401, error="Wrong username or password",
+        return tmpl(request, "user_login.html", status_code=401, error="Wrong username or password", next=next,
                     registration_enabled=db.get_setting("self_registration_enabled", "0") == "1")
     request.session["user_id"] = user["id"]
-    return RedirectResponse("/", status_code=303)
+    return RedirectResponse(_safe_next(next), status_code=303)
+
+
+@app.get("/account")
+def account(request: Request):
+    """The user tab: log in when logged out, otherwise your printing stats."""
+    user = current_user(request)
+    if not user:
+        return tmpl(request, "user_login.html", error=None, next="/account",
+                    registration_enabled=db.get_setting("self_registration_enabled", "0") == "1")
+    jobs = db.query("SELECT * FROM jobs WHERE user_id=? AND status!='draft' ORDER BY created_at DESC", (user["id"],))
+    done = [j for j in jobs if j["status"] == "done"]
+    ended = [j for j in jobs if j["status"] in ("done", "failed", "cancelled")]
+    printer_names = {p["id"]: p["name"] for p in db.list_printers()}
+    counts: dict[int, int] = {}
+    for j in done:
+        if j["printer_id"]:
+            counts[j["printer_id"]] = counts.get(j["printer_id"], 0) + 1
+    fav = max(counts, key=counts.get) if counts else None
+    stats = {
+        "total": len(jobs),
+        "done": len(done),
+        "failed": sum(j["status"] == "failed" for j in jobs),
+        "cancelled": sum(j["status"] == "cancelled" for j in jobs),
+        "waiting": sum(j["status"] in ("queued", "uploading") for j in jobs),
+        "printing": sum(j["status"] == "printing" for j in jobs),
+        "hours": sum((j["finished_at"] or 0) - (j["started_at"] or 0) for j in done
+                     if j["finished_at"] and j["started_at"]) / 3600,
+        "grams": sum(j["weight_g"] or 0 for j in done),
+        "success": round(100 * len(done) / len(ended)) if ended else None,
+        "favourite": printer_names.get(fav) if fav else None,
+        "member_since": user["created_at"],
+    }
+    username = next((c["provider_uid"] for c in db.get_user_credentials(user["id"]) if c["provider"] == "password"), "")
+    return tmpl(request, "account.html", stats=stats, recent=jobs[:12], printer_names=printer_names,
+                limits=limits.summary(user["id"]), username=username, admin=is_admin(request))
 
 
 @app.get("/register")
@@ -402,7 +454,7 @@ def user_register(request: Request, display_name: str = Form(...), username: str
     default_printers = json.loads(db.get_setting("registration_default_printer_ids", "[]"))
     db.set_user_printer_access(uid, default_printers)
     request.session["user_id"] = uid
-    return RedirectResponse("/", status_code=303)
+    return RedirectResponse("/account", status_code=303)
 
 
 @app.post("/user/logout")
@@ -438,11 +490,26 @@ def admin(request: Request):
     groups = [{**group, "policy": json.loads(group["limits"] or "{}")}
               for group in db.list_groups()]
     views = {v["id"]: v for v in manager.snapshot()["printers"]}
+    # Each slot with the amount recorded for the spool that's in it now (blank if swapped).
+    spool_slots = {}
+    for p in printers:
+        recs = db.get_spools(p["id"])
+        slots = []
+        for t in (views.get(p["id"]) or {}).get("trays", []):
+            rec = recs.get(t["label"])
+            ok = rec and t["loaded"] and spool_matches(rec, t["type"], t["color"])
+            slots.append({**t, "grams": round(rec["grams"]) if ok else "",
+                          "rfid": t["remain"] if t["loaded"] and t["remain"] >= 0 else None})
+        ext = recs.get("Ext")
+        slots.append({"label": "Ext", "type": ext["type"] if ext else "", "color": ext["color"] if ext else "",
+                      "loaded": True, "grams": round(ext["grams"]) if ext else "", "rfid": None})
+        spool_slots[p["id"]] = slots
     pw_usernames = {c["user_id"]: c["provider_uid"]
                     for c in db.query("SELECT user_id, provider_uid FROM credentials WHERE provider='password'")}
     return tmpl(request, "admin.html",
         printers=printers,
         views=views,
+        spool_slots=spool_slots,
         queue=db.list_jobs(("queued", "uploading", "printing")),
         history=db.recent_finished(50),
         models=MODELS,
@@ -534,7 +601,7 @@ def _parse_limit_form(values: dict[str, str], *, user_override: bool) -> dict:
 @app.post("/admin/printers")
 def add_printer(request: Request, name: str = Form(...), ip: str = Form(...), serial: str = Form(...),
                 access_code: str = Form(...), model: str = Form(""), use_ams: str = Form(""),
-                camera: str = Form("")):
+                camera: str = Form(""), grant_all: str = Form("")):
     require_admin(request)
     try:
         f = _printer_fields(name, ip, serial, access_code, model, use_ams, camera)
@@ -542,6 +609,8 @@ def add_printer(request: Request, name: str = Form(...), ip: str = Form(...), se
         flash(request, str(e), "error")
         return back()
     pid = db.add_printer(**f)
+    if grant_all:
+        db.grant_printer_to_all(pid)
     manager.connect(pid)
     msg = f"Added {f['name']}."
     if not probe(f["ip"]):
@@ -610,6 +679,30 @@ def admin_dismiss(request: Request, pid: int, code: str = Form("all")):
     require_admin(request)
     if err := manager.dismiss_error(pid, code):
         flash(request, err, "error")
+    return back()
+
+
+@app.post("/admin/printers/{pid}/spools")
+async def admin_spools(request: Request, pid: int):
+    """Record how much filament is left in each slot. Blank clears the record."""
+    require_admin(request)
+    if not db.get_printer(pid):
+        raise HTTPException(404)
+    form = await request.form()
+    changed = 0
+    for key, value in form.items():
+        if not key.startswith("grams_"):
+            continue
+        slot = key[len("grams_"):]
+        value = str(value).strip()
+        try:
+            grams = float(value) if value else None
+        except ValueError:
+            flash(request, f"{slot}: enter grams as a number", "error")
+            return back()
+        db.set_spool(pid, slot, grams, str(form.get(f"type_{slot}", "")), str(form.get(f"color_{slot}", "")))
+        changed += 1
+    flash(request, "Filament amounts saved." if changed else "Nothing to save.")
     return back()
 
 
@@ -831,9 +924,7 @@ def admin_toggle_admin(request: Request, uid: int):
     if not u:
         raise HTTPException(404)
     if u["is_admin"]:
-        if sum(bool(user["is_admin"]) for user in db.list_users()) <= 1:
-            flash(request, "The last admin account can't be demoted.", "error")
-            return back()
+        # No last-admin check: the admin password always works as a backup.
         db.update_user(uid, is_admin=0)
         flash(request, f"Removed admin access for {u['display_name']}.")
     else:
@@ -872,7 +963,7 @@ def admin_set_user_printers(request: Request, uid: int, printer_ids: list[int] =
         raise HTTPException(404)
     db.set_user_printer_access(uid, printer_ids)
     n = len(printer_ids)
-    flash(request, f"{'All printers' if not n else f'{n} printer' + ('s' if n != 1 else '')} for {u['display_name']}.")
+    flash(request, f"{'No printers' if not n else f'{n} printer' + ('s' if n != 1 else '')} for {u['display_name']}.")
     return back()
 
 

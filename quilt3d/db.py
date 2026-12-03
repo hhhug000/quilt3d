@@ -1,6 +1,7 @@
 """Tiny SQLite layer. All access is serialised through one lock, which is plenty
 for a print farm (a handful of printers, a few writes a minute)."""
 
+import json
 import sqlite3
 import threading
 import time
@@ -104,6 +105,18 @@ CREATE TABLE IF NOT EXISTS user_printer_access (
     PRIMARY KEY(user_id, printer_id)
 );
 
+-- Filament left on each spool, per printer slot ("A1", "HT1", "Ext"). type/color are the
+-- spool's when the amount was set, so a swapped spool isn't shown with the old amount.
+CREATE TABLE IF NOT EXISTS spools (
+    printer_id INTEGER NOT NULL REFERENCES printers(id) ON DELETE CASCADE,
+    slot       TEXT NOT NULL,
+    grams      REAL NOT NULL,
+    type       TEXT NOT NULL DEFAULT '',
+    color      TEXT NOT NULL DEFAULT '',
+    updated_at REAL NOT NULL,
+    PRIMARY KEY(printer_id, slot)
+);
+
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL DEFAULT ''
@@ -114,7 +127,8 @@ CREATE TABLE IF NOT EXISTS settings (
 MIGRATIONS = {
     "printers": {"camera": "INTEGER NOT NULL DEFAULT 1"},
     "jobs": {"ams_mapping": "TEXT", "edit_token": "TEXT NOT NULL DEFAULT ''",
-             "user_id": "INTEGER REFERENCES users(id) ON DELETE SET NULL"},
+             "user_id": "INTEGER REFERENCES users(id) ON DELETE SET NULL",
+             "slot_usage": "TEXT"},
     "users": {"can_print": "INTEGER NOT NULL DEFAULT 1", "limits": "TEXT NOT NULL DEFAULT '{}'"},
 }
 
@@ -509,9 +523,36 @@ def set_setting(key: str, value: str):
 # ---- user printer access --------------------------------------------------
 
 def get_user_allowed_printers(user_id: int) -> list[int] | None:
-    """Returns a list of allowed printer IDs, or None meaning unrestricted."""
-    rows = query("SELECT printer_id FROM user_printer_access WHERE user_id=?", (user_id,))
-    return [r["printer_id"] for r in rows] if rows else None
+    """Printer IDs the user may print on (only the ticked ones; none ticked = none).
+    None for admins, who can use every printer."""
+    user = get_user(user_id)
+    if user and user["is_admin"]:
+        return None
+    return [r["printer_id"] for r in query("SELECT printer_id FROM user_printer_access WHERE user_id=?", (user_id,))]
+
+
+def grant_printer_to_all(printer_id: int):
+    """Give every account (and new sign-ups) access to a printer."""
+    with tx() as c:
+        c.execute("INSERT OR IGNORE INTO user_printer_access(user_id, printer_id) SELECT id, ? FROM users", (printer_id,))
+    ids = set(json.loads(get_setting("registration_default_printer_ids", "[]")))
+    set_setting("registration_default_printer_ids", json.dumps(sorted(ids | {printer_id})))
+
+
+def _migrate_printer_access():
+    """Printer access used to treat "nothing ticked" as "every printer". It now means no
+    printers, so turn the old "nothing ticked" into explicit ticks for every printer, once,
+    so nobody loses access in the upgrade."""
+    if get_setting("printer_access_explicit") == "1":
+        return
+    pids = [p["id"] for p in list_printers()]
+    with tx() as c:
+        for u in c.execute("SELECT id FROM users WHERE id NOT IN (SELECT user_id FROM user_printer_access)").fetchall():
+            for pid in pids:
+                c.execute("INSERT OR IGNORE INTO user_printer_access(user_id, printer_id) VALUES (?,?)", (u[0], pid))
+    if json.loads(get_setting("registration_default_printer_ids", "[]") or "[]") == []:
+        set_setting("registration_default_printer_ids", json.dumps(pids))
+    set_setting("printer_access_explicit", "1")
 
 
 def set_user_printer_access(user_id: int, printer_ids: list[int]):
@@ -539,3 +580,27 @@ def requeue_job(jid: int):
         job = c.execute("SELECT * FROM jobs WHERE id=?", (jid,)).fetchone()
         if job:
             _insert_quota_usage(c, jid, dict(job), submitted_at)
+
+
+# ---- spools -------------------------------------------------------------------
+
+def get_spools(printer_id: int) -> dict[str, dict]:
+    return {r["slot"]: r for r in query("SELECT * FROM spools WHERE printer_id=?", (printer_id,))}
+
+
+def set_spool(printer_id: int, slot: str, grams: float | None, type_: str = "", color: str = ""):
+    if grams is None:
+        execute("DELETE FROM spools WHERE printer_id=? AND slot=?", (printer_id, slot))
+        return
+    execute("INSERT INTO spools(printer_id,slot,grams,type,color,updated_at) VALUES(?,?,?,?,?,?) "
+            "ON CONFLICT(printer_id,slot) DO UPDATE SET grams=excluded.grams, type=excluded.type, "
+            "color=excluded.color, updated_at=excluded.updated_at",
+            (printer_id, slot, max(0.0, grams), type_, color, time.time()))
+
+
+def use_spool(printer_id: int, slot: str, grams: float):
+    execute("UPDATE spools SET grams=MAX(0, grams-?), updated_at=? WHERE printer_id=? AND slot=?",
+            (grams, time.time(), printer_id, slot))
+
+
+_migrate_printer_access()

@@ -71,6 +71,34 @@ def hms_entries(entries: list, serial: str) -> list[dict]:
         })
     return out
 
+def slot_usage(job: dict, plan: dict) -> list[dict]:
+    """Grams the job takes from each slot, from the plan the print was started with."""
+    grams = {int(f.get("id") or i + 1): float(f.get("used_g") or 0)
+             for i, f in enumerate(json.loads(job["filaments"] or "[]"))}
+    return [{"slot": s["slot"], "type": s.get("type", ""), "grams": grams.get(int(s["filament"]), 0.0)}
+            for s in plan.get("slots", []) if grams.get(int(s["filament"]))]
+
+
+def use_filament(job: dict, fraction: float):
+    """Take what a print used off the recorded spools (all of it, or the share printed)."""
+    fraction = min(1.0, max(0.0, fraction))
+    if not job.get("printer_id") or not fraction:
+        return
+    try:
+        usage = json.loads(job.get("slot_usage") or "[]")
+    except ValueError:
+        return
+    for u in usage:
+        db.use_spool(job["printer_id"], u["slot"], u["grams"] * fraction)
+
+
+def spool_matches(spool: dict, tray_type: str, tray_color: str) -> bool:
+    """Is the recorded spool still the one in the slot? (Same material, similar colour.)"""
+    if spool["type"] and ams.base_type(spool["type"]) != ams.base_type(tray_type):
+        return False
+    return not (spool["color"] and tray_color) or ams.colour_distance(spool["color"], tray_color) < 60
+
+
 # Sliced files are only safe on the model they were sliced for. X1 and X1C share profiles.
 _MODEL_GROUPS = [{"BL-P001", "BL-P002"}]
 
@@ -225,7 +253,9 @@ class Manager:
         now = time.time()
         if state == "FINISH":
             db.update_job(job["id"], status="done", finished_at=now)
+            use_filament(job, 1.0)
         elif state == "FAILED":
+            use_filament(job, (client.state.get("mc_percent") or 0) / 100)
             err = client.state.get("print_error") or 0
             db.update_job(job["id"], status="failed", finished_at=now,
                           error=f"Printer reported failure (error {err >> 16:04X}_{err & 0xFFFF:04X})"
@@ -301,6 +331,10 @@ class Manager:
                 continue
             if not compatible(job["printer_model"], p["model"]):
                 continue
+            if job.get("user_id"):
+                allowed = db.get_user_allowed_printers(job["user_id"])
+                if allowed is not None and p["id"] not in allowed:
+                    continue  # "any printer" still means one this person may use
             try:
                 return job, self.plan_for(p, job, state)
             except ams.PlanError as e:
@@ -330,7 +364,7 @@ class Manager:
             if jid in self.cancelled:
                 raise _Cancelled()
             client.start_print(remote, job["plate"], task_name(job), plan["use_ams"], plan["mapping"])
-            db.update_job(jid, status="printing", started_at=time.time())
+            db.update_job(jid, status="printing", started_at=time.time(), slot_usage=json.dumps(slot_usage(job, plan)))
             rt["seen_active"] = False
             self.attempts.pop(jid, None)
             log.info("started job %s on %s", jid, p["name"])
@@ -376,6 +410,7 @@ class Manager:
             return str(e)
         db.update_job(jid, status="cancelled", finished_at=time.time(), error=f"Stopped by {by}")
         if isinstance(progress, (int, float)) and math.isfinite(progress):
+            use_filament(job, progress / 100)
             db.update_quota_usage(jid, cancel_percent=min(100.0, max(0.0, float(progress))))
         db.update_printer(job["printer_id"], bed_clear=0)  # part of a print is probably on the bed
         self.runtime.setdefault(job["printer_id"], {})["seen_active"] = False
@@ -430,6 +465,23 @@ class Manager:
         active = state in ACTIVE_STATES
         stage = s.get("stg_cur")
         trays = ams.trays(s)
+        # Filament left: the recorded amount, minus what the running print has used so far.
+        spools = db.get_spools(p["id"])
+        printing_now = {}
+        if current and current["status"] == "printing" and active:
+            try:
+                done_frac = min(1.0, max(0.0, float(s.get("mc_percent") or 0) / 100))
+                for u in json.loads(current.get("slot_usage") or "[]"):
+                    printing_now[u["slot"]] = printing_now.get(u["slot"], 0) + u["grams"] * done_frac
+            except (TypeError, ValueError):
+                pass
+        for t in trays:
+            sp = spools.get(t["label"])
+            t["grams_left"] = None
+            if sp and t["loaded"] and spool_matches(sp, t["type"], t["color"]):
+                t["grams_left"] = round(max(0.0, sp["grams"] - printing_now.get(t["label"], 0)))
+            elif t["loaded"] and t["remain"] >= 0 and t["spool_g"]:
+                t["grams_left"] = round(t["spool_g"] * t["remain"] / 100)
         kind = kind_for(p["model"]) if p["camera"] else None
         has_camera = bool(kind) and (kind == "jpeg" or ffmpeg_available())
         # Why the camera isn't showing, in words people can act on.
