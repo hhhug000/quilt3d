@@ -121,8 +121,8 @@ function renderOverlay(el, p) {
     ${showPct ? `<span class="pct">${pct}%</span><div class="bar"><i style="width:${pct}%"></i></div>` : ""}`);
 
   const icon = p.online
-    ? `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M3 15h18M8 3v4h8V3"/></svg>`
-    : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M12 3v8"/><path d="M6.3 7.5a8 8 0 1 0 11.4 0"/></svg>`;
+    ? `<span class="material-symbols-rounded" aria-hidden="true">inventory_2</span>`
+    : `<span class="material-symbols-rounded" aria-hidden="true">power_settings_new</span>`;
   const text = !p.online ? "Offline" : p.camera ? "Connecting to camera…" : p.active || p.needs_clear ? "No preview" : "Bed empty";
   setHTML($(".fallback", el), thumb ? `<img src="${esc(thumb)}" alt="">` : `<div class="ph">${icon}${text}</div>`);
 }
@@ -132,7 +132,7 @@ function renderBody(el, p) {
   let main;
   // Printer stopped itself / something serious: say so above everything else.
   const attn = p.attention ? `<div class="attn">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 2 20h20L12 3z"/><path d="M12 10v4m0 3v.01"/></svg>
+      <span class="material-symbols-rounded" aria-hidden="true">warning</span>
       <div><b>${p.state === "PAUSE" ? "Printing paused" : "Printer needs attention"}</b>
       <p>${esc(p.attention_text) || (p.state === "PAUSE" ? "The printer stopped and is waiting for someone to check it." : "The printer reported a problem.")}</p>
       ${state.is_admin ? `<a href="/admin#printer-${p.id}">Deal with it on the admin page →</a>` : ""}</div></div>` : "";
@@ -197,10 +197,10 @@ function renderBody(el, p) {
     // Filled green when pressing it starts a print; a quiet outline when it only records the bed is empty.
     action = next
       ? `<button class="btn big start" data-clear="${p.id}">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></svg>
+          <span class="material-symbols-rounded" aria-hidden="true">play_arrow</span>
           ${done ? "Print removed – start next print" : "Bed is empty – start next print"}</button>`
       : `<button class="btn big outline" data-clear="${p.id}">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>
+          <span class="material-symbols-rounded" aria-hidden="true">check</span>
           ${done ? "Print removed – mark bed clear" : "Mark bed as empty"}</button>`;
   }
 
@@ -232,15 +232,16 @@ function renderStats(printers) {
   const count = (cls) => printers.filter((p) => cardState(p) === cls).length;
   const queued = state.queue.filter((j) => j.status === "queued");
   const work = queued.reduce((a, j) => a + (j.est_seconds || 0), 0);
-  const stat = (n, label, cls) => `<span class="stat ${cls}"><i></i><b>${n}</b>${label}</span>`;
+  const tile = (n, label, icon, cls = "") => `<div class="stat ${cls}">
+    <span class="material-symbols-rounded" aria-hidden="true">${icon}</span><b>${n}</b><span>${label}</span></div>`;
   const done = count("s-done"), off = count("s-off"), err = count("s-error");
   setHTML($("#stats"), [
-    stat(count("s-print"), "printing", "s-print"),
-    stat(count("s-idle"), "idle", "s-idle"),
-    done ? stat(done, "to clear", "s-done") : "",
-    err ? stat(err, "error", "s-error") : "",
-    off ? stat(off, "offline", "s-off") : "",
-    `<span class="stat"><b>${queued.length}</b>queued${work ? ` · ${fmtDuration(work)}` : ""}</span>`,
+    tile(queued.length, `queued${work ? ` · ${fmtDuration(work)} of printing` : ""}`, "format_list_bulleted", "hero"),
+    tile(count("s-print"), "printing", "print", "s-print"),
+    tile(count("s-idle"), "idle", "hourglass_empty", "s-idle"),
+    done ? tile(done, "waiting to be cleared", "task_alt", "s-done") : "",
+    err ? tile(err, "need attention", "warning", "s-error") : "",
+    off ? tile(off, "offline", "wifi_off", "s-off") : "",
   ].join(""));
 }
 

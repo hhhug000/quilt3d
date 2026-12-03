@@ -26,7 +26,7 @@
 
 <section style="margin-top:0">
   <div class="head">
-    <span class="material-symbols-outlined">print</span>
+    <span class="material-symbols-rounded">print</span>
     <h2>Printers</h2>
     <span>{{ printers|length }} configured</span>
   </div>
@@ -47,7 +47,7 @@
       {% if v and v.attention %}
       <div class="attn-panel">
         <div class="attn">
-          <span class="material-symbols-outlined">warning</span>
+          <span class="material-symbols-rounded">warning</span>
           <div><b>{{ "Printing paused – the printer is waiting for you" if v.state == "PAUSE" else "This printer needs attention" }}</b>
             <p>{{ v.attention_text }}</p></div>
         </div>
@@ -121,7 +121,7 @@
 
   <div class="panel" style="margin-top:16px">
     <div class="head">
-      <span class="material-symbols-outlined">add_circle</span>
+      <span class="material-symbols-rounded">add_circle</span>
       <h2>Add a printer</h2>
     </div>
     <p class="hint">On the printer, turn on <b>LAN Only Mode</b> and <b>Developer Mode</b> (Settings → Network). Without Developer Mode, newer firmware ignores print commands from other apps. The IP and access code are on the same screen; the serial number is under Settings → Device. For the camera on a P2S, X1 or H2D, also turn on <b>LAN Mode Liveview</b>.</p>
@@ -142,7 +142,7 @@
 
 <section>
   <div class="head">
-    <span class="material-symbols-outlined">list</span>
+    <span class="material-symbols-rounded">list</span>
     <h2>Queue</h2>
     <span>{{ queue|length }} job{{ "s" if queue|length != 1 }}</span>
     {% if queue|selectattr("status", "equalto", "queued")|list %}
@@ -192,7 +192,7 @@
 
 <section>
   <div class="head">
-    <span class="material-symbols-outlined">history</span>
+    <span class="material-symbols-rounded">history</span>
     <h2>History</h2>
     {% if history %}<span>{{ "latest 50" if history|length >= 50 else history|length ~ (" job" if history|length == 1 else " jobs") }}</span>
     <form method="post" action="/admin/history/clear" class="tools" onsubmit="return confirm('Delete all finished, failed and cancelled jobs and their files?')">
