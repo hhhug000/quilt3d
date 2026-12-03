@@ -2,9 +2,17 @@
 {% block title %}Admin login · quilt3d{% endblock %}
 {% block content %}
 <form method="post" action="/admin/login" class="panel login">
-  <h1>Admin login</h1>
+  <div class="login-logo">
+    <span class="material-symbols-outlined">lock</span>
+  </div>
+  <div>
+    <h1>Admin login</h1>
+    <p class="muted" style="margin-top:4px;font-size:14px">quilt3d print management</p>
+  </div>
   {% if error %}<p class="flash error">{{ error }}</p>{% endif %}
-  <label class="field"><span>Password</span><input type="password" name="password" autofocus required></label>
+  <label class="field"><span>Password</span>
+    <input type="password" name="password" autofocus required autocomplete="current-password">
+  </label>
   <button class="btn primary go">Log in</button>
 </form>
 {% endblock %}

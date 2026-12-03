@@ -1,30 +1,49 @@
 {% extends "base.html" %}
 {% block status %}<span class="live" id="live"><i></i><span>Connecting…</span></span>{% endblock %}
 {% block content %}
+
+<div class="page-head">
+  <span class="eyebrow">Dashboard</span>
+  <h1>Printers</h1>
+  <p>Live view of all connected printers and the queue</p>
+</div>
+
 <div class="summary" id="summary"></div>
 
 <div class="printers" id="printers">
   {% if not printers %}
-  <div class="panel empty">No printers yet. An admin can add them from the <a href="/admin">admin dashboard</a>.</div>
+  <div class="panel empty">No printers yet — an admin can add them from the <a href="/admin">admin dashboard</a>.</div>
   {% endif %}
 </div>
 
 <section>
-  <div class="head"><h2>Schedule</h2><span>Estimated, assuming beds get cleared promptly</span></div>
+  <div class="head">
+    <span class="material-symbols-outlined">calendar_month</span>
+    <h2>Schedule</h2>
+    <span>Estimated, assuming beds get cleared promptly</span>
+  </div>
   <div class="panel timeline" id="timeline"></div>
 </section>
 
 <section class="lower">
   <section>
-    <div class="head"><h2>Queue</h2><span id="queue-count"></span></div>
+    <div class="head">
+      <span class="material-symbols-outlined">list</span>
+      <h2>Queue</h2>
+      <span id="queue-count"></span>
+    </div>
     <div id="queue"></div>
   </section>
 
   <div class="side">
     <form class="panel add" id="upload">
-      <h2>Add a print</h2>
+      <div class="add-head">
+        <span class="material-symbols-outlined">upload_file</span>
+        <h2>Add a print</h2>
+      </div>
       <label class="drop" id="drop">
         <input type="file" name="file" accept=".3mf">
+        <span class="material-symbols-outlined drop-icon">folder_open</span>
         <b id="drop-name">Drop a .gcode.3mf here</b>
         <span id="drop-hint">or click to choose a file</span>
       </label>
@@ -47,7 +66,10 @@
     </form>
 
     <section class="past">
-      <div class="head"><h2>Recently finished</h2></div>
+      <div class="head">
+        <span class="material-symbols-outlined">history</span>
+        <h2>Recently finished</h2>
+      </div>
       <div id="history"></div>
     </section>
   </div>

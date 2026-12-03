@@ -12,10 +12,21 @@
 {%- if sec >= 3600 %}{{ sec // 3600 }}h {{ "%02d"|format((sec % 3600) // 60) }}m{% else %}{{ sec // 60 }}m{% endif -%}
 {%- endmacro %}
 {% block content %}
+
+<div class="page-head">
+  <span class="eyebrow">Management</span>
+  <h1>Admin</h1>
+  <p>Manage printers and the print queue</p>
+</div>
+
 {% if flash %}<p class="flash {{ flash.kind }}">{{ flash.msg }}</p>{% endif %}
 
 <section style="margin-top:0">
-  <div class="head"><h2>Printers</h2><span>{{ printers|length }} configured</span></div>
+  <div class="head">
+    <span class="material-symbols-outlined">print</span>
+    <h2>Printers</h2>
+    <span>{{ printers|length }} configured</span>
+  </div>
   {% for p in printers %}
   {% set v = views.get(p.id) %}
   <details class="panel aprinter" {% if v and (v.hms or v.print_error) %}open{% endif %}>
@@ -73,7 +84,10 @@
   {% endfor %}
 
   <div class="panel" style="margin-top:16px">
-    <div class="head"><h2>Add a printer</h2></div>
+    <div class="head">
+      <span class="material-symbols-outlined">add_circle</span>
+      <h2>Add a printer</h2>
+    </div>
     <p class="hint">On the printer, turn on <b>LAN Only Mode</b> and <b>Developer Mode</b> (Settings → Network). Without Developer Mode, newer firmware ignores print commands from other apps. The IP and access code are on the same screen; the serial number is under Settings → Device.</p>
     <form method="post" action="/admin/printers" class="form-grid">
       <label class="field"><span>Name</span><input name="name" placeholder="e.g. P2S #1" required></label>
@@ -88,7 +102,11 @@
 </section>
 
 <section>
-  <div class="head"><h2>Queue</h2><span>{{ queue|length }} job{{ "s" if queue|length != 1 }}</span></div>
+  <div class="head">
+    <span class="material-symbols-outlined">list</span>
+    <h2>Queue</h2>
+    <span>{{ queue|length }} job{{ "s" if queue|length != 1 }}</span>
+  </div>
   <div class="panel">
     <table class="table">
       <thead><tr><th></th><th>File</th><th>By</th><th>Est.</th><th>Printer</th><th>Status</th><th></th></tr></thead>
@@ -130,7 +148,10 @@
 </section>
 
 <section>
-  <div class="head"><h2>History</h2></div>
+  <div class="head">
+    <span class="material-symbols-outlined">history</span>
+    <h2>History</h2>
+  </div>
   <div class="panel">
     <table class="table">
       <thead><tr><th></th><th>File</th><th>By</th><th>Printer</th><th>Result</th><th></th></tr></thead>
