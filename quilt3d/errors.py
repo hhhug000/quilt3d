@@ -78,9 +78,41 @@ def maybe_refresh():
 
 def describe_hms(code: str) -> str:
     """code like '0300_0100_0003_0007'."""
-    return _load()["hms"].get(code.replace("_", "").upper(), "")
+    return _describe("hms", code)
 
 
 def describe_error(code: str) -> str:
     """print_error like '0300_8003'."""
-    return _load()["error"].get(code.replace("_", "").upper(), "")
+    return _describe("error", code)
+
+
+# Codes the full list doesn't have (often newer models like the P2S): ask Bambu about that
+# one code, the way Bambu Studio does, and remember the answer until restart.
+_asked: dict[str, float] = {}
+RETRY_UNKNOWN = 3600
+
+
+def _describe(kind: str, code: str) -> str:
+    code = code.replace("_", "").upper()
+    text = _load()[kind].get(code, "")
+    if not text and time.time() - _asked.get(code, 0) > RETRY_UNKNOWN:
+        _asked[code] = time.time()
+        threading.Thread(target=_lookup, args=(kind, code), daemon=True, name="bambu-error-lookup").start()
+    return text
+
+
+def _lookup(kind: str, code: str):
+    try:
+        req = urllib.request.Request(f"{URL}&e={code}", headers={"User-Agent": "quilt3d"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            data = json.load(r)["data"]
+        section = data.get("device_hms" if kind == "hms" else "device_error") or {}
+        text = next((e["intro"].strip() for e in section.get("en", []) if e.get("ecode", "").upper() == code), "")
+        if not text:
+            log.info("Bambu has no description for %s code %s", kind, code)
+            return
+        with _lock:
+            _table[kind][code] = text  # in memory; the weekly full refresh usually adds it too
+        log.info("looked up %s code %s: %s", kind, code, text)
+    except Exception as e:  # offline: the code is shown instead
+        log.debug("couldn't look up %s: %s", code, e)

@@ -64,7 +64,7 @@ def hms_entries(entries: list, serial: str) -> list[dict]:
         full = f"{attr >> 16:04X}{attr & 0xFFFF:04X}{code >> 16:04X}{code & 0xFFFF:04X}"
         out.append({
             "code": "_".join(full[i:i + 4] for i in range(0, 16, 4)),
-            "severity": HMS_SEVERITY.get(code >> 16, "Unknown"),
+            "severity": HMS_SEVERITY.get(code >> 16, "Notice"),
             "text": errors.describe_hms(full),
             "url": f"https://e.bambulab.com/index.php?e={full}&d={serial}&s=device_hms&lang=en",
         })
@@ -510,7 +510,7 @@ class Manager:
             "attention": attention,
             # Plain-English list of what's wrong, shown to everyone (codes/links are admin-only).
             "issues": ([{"severity": "Error", "text": errors.describe_error(err_code) or f"Printer error {err_code}"}]
-                       if err else []) + [{"severity": h["severity"], "text": h["text"] or "Health warning (no description available)"}
+                       if err else []) + [{"severity": h["severity"], "text": h["text"] or f"Health warning {h['code']} (Bambu has no description for it)"}
                                           for h in hms],
             "attention_text": reason,
             "hms_count": len(hms),
