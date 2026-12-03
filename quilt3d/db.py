@@ -49,6 +49,24 @@ CREATE TABLE IF NOT EXISTS jobs (
     finished_at     REAL
 );
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status, position);
+
+CREATE TABLE IF NOT EXISTS users (
+    id           INTEGER PRIMARY KEY,
+    display_name TEXT NOT NULL,
+    email        TEXT,
+    is_admin     INTEGER NOT NULL DEFAULT 0,
+    created_at   REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS credentials (
+    id           INTEGER PRIMARY KEY,
+    user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    provider     TEXT NOT NULL,
+    provider_uid TEXT NOT NULL,
+    secret       TEXT,
+    created_at   REAL NOT NULL,
+    UNIQUE(provider, provider_uid)
+);
 """
 
 # Columns added after the first release; added to existing databases on startup.
@@ -223,6 +241,62 @@ def move_job(jid: int, direction: int):
             return
         c.execute("UPDATE jobs SET position=? WHERE id=?", (other["position"], job["id"]))
         c.execute("UPDATE jobs SET position=? WHERE id=?", (job["position"], other["id"]))
+
+
+# ---- users ----------------------------------------------------------------
+
+def create_user(display_name: str, email: str | None = None, is_admin: bool = False) -> int:
+    return execute(
+        "INSERT INTO users(display_name, email, is_admin, created_at) VALUES (?,?,?,?)",
+        (display_name, email, int(is_admin), time.time()),
+    )
+
+
+def get_user(uid: int) -> dict | None:
+    return one("SELECT * FROM users WHERE id=?", (uid,))
+
+
+def list_users() -> list[dict]:
+    return query("SELECT * FROM users ORDER BY created_at")
+
+
+def update_user(uid: int, **fields):
+    if not fields:
+        return
+    cols = ", ".join(f"{k}=?" for k in fields)
+    execute(f"UPDATE users SET {cols} WHERE id=?", (*fields.values(), uid))
+
+
+def delete_user(uid: int):
+    execute("DELETE FROM users WHERE id=?", (uid,))
+
+
+# ---- credentials ----------------------------------------------------------
+
+def add_credential(user_id: int, provider: str, provider_uid: str, secret: str | None = None) -> int:
+    return execute(
+        "INSERT INTO credentials(user_id, provider, provider_uid, secret, created_at) VALUES (?,?,?,?,?)",
+        (user_id, provider, provider_uid, secret, time.time()),
+    )
+
+
+def get_credential(provider: str, provider_uid: str) -> dict | None:
+    return one("SELECT * FROM credentials WHERE provider=? AND provider_uid=?", (provider, provider_uid))
+
+
+def get_user_credentials(user_id: int) -> list[dict]:
+    return query("SELECT * FROM credentials WHERE user_id=?", (user_id,))
+
+
+def update_credential(cred_id: int, **fields):
+    if not fields:
+        return
+    cols = ", ".join(f"{k}=?" for k in fields)
+    execute(f"UPDATE credentials SET {cols} WHERE id=?", (*fields.values(), cred_id))
+
+
+def remove_credential(cred_id: int):
+    execute("DELETE FROM credentials WHERE id=?", (cred_id,))
 
 
 def requeue_job(jid: int):

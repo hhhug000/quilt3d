@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import db, threemf
+from . import auth, db, threemf
 from .bambu import probe
 from .config import ADMIN_PASSWORD, MAX_UPLOAD_MB, SECRET_KEY, THUMB_DIR, UPLOAD_DIR
 from .manager import compatible, manager
@@ -38,8 +38,21 @@ app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 templates = Jinja2Templates(directory=HERE / "templates")
 
 
+def current_user(request: Request) -> dict | None:
+    uid = request.session.get("user_id")
+    return db.get_user(uid) if uid else None
+
+
 def is_admin(request: Request) -> bool:
-    return bool(request.session.get("admin"))
+    if request.session.get("admin"):
+        return True
+    u = current_user(request)
+    return bool(u and u["is_admin"])
+
+
+def tmpl(request: Request, name: str, status_code: int = 200, **ctx):
+    return templates.TemplateResponse(request, name, {"user": current_user(request), **ctx},
+                                      status_code=status_code)
 
 
 def require_admin(request: Request):
@@ -60,17 +73,13 @@ def back(url: str = "/admin") -> RedirectResponse:
 @app.get("/")
 def index(request: Request):
     printers = [{"id": p["id"], "name": p["name"]} for p in db.list_printers() if p["enabled"]]
-    return templates.TemplateResponse(request, "index.html", {
-        "printers": printers, "is_admin": is_admin(request),
-    })
+    return tmpl(request, "index.html", printers=printers, is_admin=is_admin(request))
 
 
 @app.get("/upload")
 def upload_page(request: Request):
     printers = [{"id": p["id"], "name": p["name"]} for p in db.list_printers() if p["enabled"]]
-    return templates.TemplateResponse(request, "upload.html", {
-        "printers": printers, "max_mb": MAX_UPLOAD_MB,
-    })
+    return tmpl(request, "upload.html", printers=printers, max_mb=MAX_UPLOAD_MB)
 
 
 @app.get("/api/state")
@@ -282,9 +291,31 @@ def thumb(jid: int):
 
 # ---- admin ----------------------------------------------------------------
 
+@app.get("/login")
+def user_login_form(request: Request):
+    if current_user(request):
+        return RedirectResponse("/", status_code=303)
+    return tmpl(request, "user_login.html", error=None)
+
+
+@app.post("/login")
+def user_login(request: Request, username: str = Form(...), password: str = Form(...)):
+    user = auth.authenticate_password(username, password)
+    if not user:
+        return tmpl(request, "user_login.html", status_code=401, error="Wrong username or password")
+    request.session["user_id"] = user["id"]
+    return RedirectResponse("/", status_code=303)
+
+
+@app.post("/user/logout")
+def user_logout(request: Request):
+    request.session.pop("user_id", None)
+    return RedirectResponse("/", status_code=303)
+
+
 @app.get("/admin/login")
 def login_form(request: Request):
-    return templates.TemplateResponse(request, "login.html", {"error": None})
+    return tmpl(request, "login.html", error=None)
 
 
 @app.post("/admin/login")
@@ -292,7 +323,7 @@ def login(request: Request, password: str = Form(...)):
     if hmac.compare_digest(password.encode(), ADMIN_PASSWORD.encode()):
         request.session["admin"] = True
         return back()
-    return templates.TemplateResponse(request, "login.html", {"error": "Wrong password"}, status_code=401)
+    return tmpl(request, "login.html", status_code=401, error="Wrong password")
 
 
 @app.post("/admin/logout")
@@ -306,14 +337,18 @@ def admin(request: Request):
     require_admin(request)
     printers = db.list_printers()
     views = {v["id"]: v for v in manager.snapshot()["printers"]}
-    return templates.TemplateResponse(request, "admin.html", {
-        "printers": printers,
-        "views": views,
-        "queue": db.list_jobs(("queued", "uploading", "printing")),
-        "history": db.recent_finished(50),
-        "models": MODELS,
-        "flash": request.session.pop("flash", None),
-    })
+    pw_usernames = {c["user_id"]: c["provider_uid"]
+                    for c in db.query("SELECT user_id, provider_uid FROM credentials WHERE provider='password'")}
+    return tmpl(request, "admin.html",
+        printers=printers,
+        views=views,
+        queue=db.list_jobs(("queued", "uploading", "printing")),
+        history=db.recent_finished(50),
+        models=MODELS,
+        flash=request.session.pop("flash", None),
+        users=db.list_users(),
+        pw_usernames=pw_usernames,
+    )
 
 
 def _printer_fields(name, ip, serial, access_code, model, use_ams, camera):
@@ -422,6 +457,54 @@ def printer_action(request: Request, pid: int, action: str):
         flash(request, str(e), "error")
     else:
         flash(request, f"Sent {action}.")
+    return back()
+
+
+@app.post("/admin/users")
+def admin_create_user(request: Request, display_name: str = Form(...), username: str = Form(...),
+                      password: str = Form(...), is_admin_flag: str = Form("")):
+    require_admin(request)
+    display_name, username = display_name.strip(), username.strip().lower()
+    if not (display_name and username and password):
+        flash(request, "Display name, username and password are all required.", "error")
+        return back()
+    if len(password) < 8:
+        flash(request, "Password must be at least 8 characters.", "error")
+        return back()
+    if db.get_credential("password", username):
+        flash(request, f"Username '{username}' is already taken.", "error")
+        return back()
+    uid = db.create_user(display_name, is_admin=bool(is_admin_flag))
+    db.add_credential(uid, "password", username, auth.hash_password(password))
+    flash(request, f"Created account for {display_name}.")
+    return back()
+
+
+@app.post("/admin/users/{uid}/reset-password")
+def admin_reset_password(request: Request, uid: int, password: str = Form(...)):
+    require_admin(request)
+    u = db.get_user(uid)
+    if not u:
+        raise HTTPException(404)
+    if len(password) < 8:
+        flash(request, "Password must be at least 8 characters.", "error")
+        return back()
+    cred = db.one("SELECT * FROM credentials WHERE user_id=? AND provider='password'", (uid,))
+    if not cred:
+        raise HTTPException(404)
+    db.update_credential(cred["id"], secret=auth.hash_password(password))
+    flash(request, f"Password reset for {u['display_name']}.")
+    return back()
+
+
+@app.post("/admin/users/{uid}/delete")
+def admin_delete_user(request: Request, uid: int):
+    require_admin(request)
+    u = db.get_user(uid)
+    if not u:
+        raise HTTPException(404)
+    db.delete_user(uid)
+    flash(request, f"Deleted {u['display_name']}.")
     return back()
 
 

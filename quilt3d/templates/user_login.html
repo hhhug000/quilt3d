@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Log in · quilt3d{% endblock %}
+{% block content %}
+<form method="post" action="/login" class="panel login">
+  <div class="login-logo">
+    <span class="material-symbols-rounded">person</span>
+  </div>
+  <div>
+    <h1>Log in</h1>
+    <p class="muted" style="margin-top:4px;font-size:14px">quilt3d print management</p>
+  </div>
+  {% if error %}<p class="flash error">{{ error }}</p>{% endif %}
+  <label class="field"><span>Username</span>
+    <input type="text" name="username" autofocus required autocomplete="username">
+  </label>
+  <label class="field"><span>Password</span>
+    <input type="password" name="password" required autocomplete="current-password">
+  </label>
+  <button class="btn primary go">Log in</button>
+</form>
+{% endblock %}
