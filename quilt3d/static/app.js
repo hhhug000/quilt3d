@@ -236,7 +236,7 @@ function renderBody(el, p) {
   if (p.hms.length) {
     for (const h of p.hms) {
       alerts.push(`<div class="alert${["Fatal", "Serious"].includes(h.severity) ? " bad" : ""}"><span>${esc(h.severity)}</span>
-        <code>${esc(h.code)}</code><a href="${esc(h.url)}" target="_blank" rel="noopener">What's this?</a>${dismiss(h.code)}</div>`);
+        <code>${esc(h.code)}</code><a href="${esc(h.url)}" data-help data-code="${esc(h.code)}" data-text="${esc(h.text)}" data-severity="${esc(h.severity)}">What's this?</a>${dismiss(h.code)}</div>`);
     }
   }
 

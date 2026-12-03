@@ -47,6 +47,38 @@
   </div>
 
   <div id="toast" role="status" aria-live="polite"></div>
+
+  <!-- "What's this?" for a printer warning. Shown on the page (works in kiosk mode, where a
+       new tab can't be closed), with a QR code to open Bambu's page on a phone. -->
+  <dialog id="help-dialog" class="confirm">
+    <form method="dialog">
+      <div class="dlg-head">
+        <div class="confirm-icon"><span class="material-symbols-rounded">help</span></div>
+        <div><h3 id="help-title">Printer warning</h3><p><code id="help-code"></code></p></div>
+      </div>
+      <div class="dlg-body help-body">
+        <p id="help-text"></p>
+        <div class="help-qr">
+          <img id="help-qr" alt="QR code for Bambu Lab's page about this code">
+          <p>Scan with your phone for Bambu Lab's troubleshooting page.</p>
+        </div>
+      </div>
+      <div class="dlg-foot"><span class="grow"></span><button class="btn primary">Done</button></div>
+    </form>
+  </dialog>
+  <script>
+    document.addEventListener("click", (ev) => {
+      const a = ev.target.closest("a[data-help]");
+      if (!a) return;
+      ev.preventDefault();
+      const d = a.dataset;
+      document.getElementById("help-title").textContent = d.severity ? `${d.severity} from the printer` : "Printer warning";
+      document.getElementById("help-code").textContent = d.code || "";
+      document.getElementById("help-text").textContent = d.text || "Bambu Lab hasn't published a description for this code.";
+      document.getElementById("help-qr").src = "/api/qr.svg?u=" + encodeURIComponent(a.href);
+      document.getElementById("help-dialog").showModal();
+    });
+  </script>
   <script>
     (function tick() {
       const clock = document.getElementById("clock");

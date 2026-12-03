@@ -89,7 +89,7 @@
         <div class="alert{{ ' bad' if h.severity in ('Fatal', 'Serious') }}">
           <span>{{ h.severity }}</span><code>{{ h.code }}</code>
           {% if h.text and h.text != v.attention_text %}<div class="desc">{{ h.text }}</div>{% endif %}
-          <a href="{{ h.url }}" target="_blank" rel="noopener">Look up on Bambu Lab</a>
+          <a href="{{ h.url }}" data-help data-code="{{ h.code }}" data-text="{{ h.text }}" data-severity="{{ h.severity }}">What's this?</a>
           <form method="post" action="/admin/printers/{{ p.id }}/dismiss" class="inline"><input type="hidden" name="code" value="{{ h.code }}"><button class="dismiss">Dismiss</button></form>
         </div>
         {% endfor %}

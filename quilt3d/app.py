@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
@@ -239,6 +239,21 @@ def camera_stream(pid: int):
 
     return StreamingResponse(frames(), media_type="multipart/x-mixed-replace; boundary=frame",
                              headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/qr.svg")
+def qr_code(u: str):
+    """QR code for a Bambu Lab help page, so a kiosk screen can hand the link to a phone."""
+    import io
+    from urllib.parse import urlparse
+
+    import segno
+    host = urlparse(u).hostname or ""
+    if not (host == "bambulab.com" or host.endswith(".bambulab.com")):
+        raise HTTPException(400, "Only Bambu Lab links")
+    out = io.BytesIO()
+    segno.make(u, error="m").save(out, kind="svg", scale=6, border=2, dark="#000", light="#fff", xmldecl=False)
+    return Response(out.getvalue(), media_type="image/svg+xml", headers={"Cache-Control": "max-age=86400"})
 
 
 @app.get("/thumbs/printer/{pid}.png")
