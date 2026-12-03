@@ -79,7 +79,9 @@ def index(request: Request):
 @app.get("/upload")
 def upload_page(request: Request):
     printers = [{"id": p["id"], "name": p["name"]} for p in db.list_printers() if p["enabled"]]
-    return tmpl(request, "upload.html", printers=printers, max_mb=MAX_UPLOAD_MB)
+    require_login = db.get_setting("require_login_to_print", "0") == "1"
+    return tmpl(request, "upload.html", printers=printers, max_mb=MAX_UPLOAD_MB,
+                require_login=require_login)
 
 
 @app.get("/api/state")
@@ -87,6 +89,9 @@ def api_state(request: Request):
     snap = manager.snapshot()
     admin = is_admin(request)
     snap["is_admin"] = admin
+    snap["require_login"] = db.get_setting("require_login_to_print", "0") == "1"
+    user = current_user(request)
+    snap["allowed_printer_ids"] = db.get_user_allowed_printers(user["id"]) if user else None
     if not admin:
         for p in snap["printers"]:
             p["hms"] = []  # public gets the descriptions (p["issues"]) but not codes/links
@@ -105,6 +110,7 @@ _SAFE = re.compile(r"[^A-Za-z0-9._ -]+")
 
 @app.post("/api/jobs")
 def api_upload(
+    request: Request,
     file: UploadFile = File(...),
     uploader: str = Form(""),
     target_printer: str = Form(""),
@@ -112,6 +118,11 @@ def api_upload(
 ):
     """Add a sliced file. With draft=1 the jobs are held back (not queued, not shown)
     until the uploader confirms the printer and filament via /api/jobs/{id}/ams."""
+    user = current_user(request)
+    if db.get_setting("require_login_to_print", "0") == "1" and not user and not request.session.get("admin"):
+        raise HTTPException(403, "You need to log in to add prints")
+    if user and not user["can_print"]:
+        raise HTTPException(403, "Your printing privileges have been revoked")
     name = Path(file.filename or "upload.gcode.3mf").name
     if not name.lower().endswith(".3mf"):
         raise HTTPException(400, "Upload a sliced .gcode.3mf file")
@@ -149,11 +160,13 @@ def api_upload(
                                      f" but {p['name']} is {MODELS.get(p['model'], p['model'])}")
 
     ids, token = [], secrets.token_urlsafe(16)
+    user_id = user["id"] if user else None
     for pl in plates:
         jid = db.add_job(
             original_name=name if len(plates) == 1 else f"{name} (plate {pl.index})",
             stored_name=stored,
             uploader=uploader.strip()[:120],
+            user_id=user_id,
             target_printer=target,
             plate=pl.index,
             printer_model=pl.printer_model,
@@ -203,6 +216,12 @@ def api_set_ams(request: Request, jid: int, body: dict = Body(...)):
         raise HTTPException(400, "Unknown printer")
     if not compatible(job["printer_model"], p["model"]):
         raise HTTPException(400, f"This file was sliced for {MODELS.get(job['printer_model'], job['printer_model'])}")
+    if not is_admin(request):
+        u = current_user(request)
+        if u:
+            allowed = db.get_user_allowed_printers(u["id"])
+            if allowed is not None and p["id"] not in allowed:
+                raise HTTPException(403, f"You don't have access to {p['name']}")
     slots = body.get("slots") or None
     if slots is not None:
         if not isinstance(slots, dict):
@@ -348,6 +367,10 @@ def admin(request: Request):
         flash=request.session.pop("flash", None),
         users=db.list_users(),
         pw_usernames=pw_usernames,
+        user_printer_access=db.list_user_printer_access(),
+        settings={
+            "require_login_to_print": db.get_setting("require_login_to_print", "0") == "1",
+        },
     )
 
 
@@ -505,6 +528,37 @@ def admin_delete_user(request: Request, uid: int):
         raise HTTPException(404)
     db.delete_user(uid)
     flash(request, f"Deleted {u['display_name']}.")
+    return back()
+
+
+@app.post("/admin/users/{uid}/toggle-print")
+def admin_toggle_print(request: Request, uid: int):
+    require_admin(request)
+    u = db.get_user(uid)
+    if not u:
+        raise HTTPException(404)
+    db.update_user(uid, can_print=int(not u["can_print"]))
+    flash(request, f"Printing {'revoked' if u['can_print'] else 'restored'} for {u['display_name']}.")
+    return back()
+
+
+@app.post("/admin/users/{uid}/printers")
+def admin_set_user_printers(request: Request, uid: int, printer_ids: list[int] = Form(default=[])):
+    require_admin(request)
+    u = db.get_user(uid)
+    if not u:
+        raise HTTPException(404)
+    db.set_user_printer_access(uid, printer_ids)
+    n = len(printer_ids)
+    flash(request, f"{'All printers' if not n else f'{n} printer' + ('s' if n != 1 else '')} for {u['display_name']}.")
+    return back()
+
+
+@app.post("/admin/settings")
+def admin_save_settings(request: Request, require_login_to_print: str = Form("")):
+    require_admin(request)
+    db.set_setting("require_login_to_print", "1" if require_login_to_print else "0")
+    flash(request, "Settings saved.")
     return back()
 
 

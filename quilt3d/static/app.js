@@ -345,6 +345,12 @@ function slotChips(j) {
   return j.filaments.length ? `<span class="slots">${j.filaments.map((f) => sw(f.color, f.type)).join("")}</span>` : "";
 }
 
+function whoLabel(j) {
+  if (j.user_name) return `<span class="by">${esc(j.user_name)}</span>`;
+  if (state.require_login) return `<span class="by anon">Anonymous</span>`;
+  return "";
+}
+
 function queueRow(j) {
   let when;
   if (j.status === "printing" || j.status === "uploading") {
@@ -355,6 +361,7 @@ function queueRow(j) {
     when = `–<small>${j.target_printer ? esc(printerName(j.target_printer)) : "Waiting"}</small>`;
   }
   const meta = [
+    whoLabel(j),
     j.uploader && `<span>${esc(j.uploader)}</span>`,
     j.est_seconds && `<span>${fmtDuration(j.est_seconds)}</span>`,
     j.weight_g && `<span>${j.weight_g.toFixed(0)} g</span>`,
@@ -374,10 +381,11 @@ function queueRow(j) {
 }
 
 function historyRow(j) {
+  const who = j.user_name || (state.require_login ? "Anonymous" : "");
   return `<div class="job">
     ${thumbImg(j.thumb)}
     <div><div class="t" title="${esc(j.name)}">${esc(j.name)}</div>
-      <div class="m">${[j.uploader && esc(j.uploader), j.printer_id && esc(printerName(j.printer_id)), j.finished_at && fmtClock(j.finished_at)].filter(Boolean).join(" · ")}</div></div>
+      <div class="m">${[who && `<span class="by${who === "Anonymous" ? " anon" : ""}">${esc(who)}</span>`, j.uploader && esc(j.uploader), j.printer_id && esc(printerName(j.printer_id)), j.finished_at && fmtClock(j.finished_at)].filter(Boolean).join(" · ")}</div></div>
     <div class="hres"><span class="res ${esc(j.status)}">${esc(j.status)}</span>
       ${mine(j) ? `<button class="x" data-delete="${j.id}" title="Delete from history" aria-label="Delete from history">×</button>` : ""}</div>
   </div>`;
@@ -418,7 +426,9 @@ function openJobDialog(j, isDraft = false) {
   $("#ams-name").textContent = j.name;
   $("#ams-thumb").src = j.thumb || BLANK;
   const sel = $("#ams-printer");
-  sel.innerHTML = `<option value="">Any compatible printer</option>` + state.printers.filter((p) => p.enabled && fits(j, p))
+  const allowedIds = state.allowed_printer_ids;
+  sel.innerHTML = `<option value="">Any compatible printer</option>` +
+    state.printers.filter((p) => p.enabled && fits(j, p) && (!allowedIds || allowedIds.includes(p.id)))
     .map((p) => `<option value="${p.id}">${esc(p.name)}${p.online ? "" : " (offline)"}</option>`).join("");
   sel.value = j.target_printer || "";
   renderPicks();
@@ -436,7 +446,8 @@ function renderPicks() {
   if (!p) {
     // Any printer: show every compatible AMS printer's slots. The auto match is marked;
     // clicking a slot picks that printer and slot together.
-    const amsPrinters = state.printers.filter((q) => q.enabled && fits(j, q) && q.use_ams && q.trays.some((t) => t.loaded));
+    const amsPrinters = state.printers.filter((q) => q.enabled && fits(j, q) && q.use_ams && q.trays.some((t) => t.loaded)
+      && (!allowedIds || allowedIds.includes(q.id)));
     box.innerHTML = `<p class="dlg-note">Leave it like this and it prints on whichever printer is free first, matching filament
       automatically (same material, closest colour). Or pick a slot below to send it to that printer.</p>` +
       j.filaments.map((f) => `<div class="fil">${filHead(f)}${amsPrinters.map((q) => {

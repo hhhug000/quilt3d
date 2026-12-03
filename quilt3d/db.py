@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS users (
     display_name TEXT NOT NULL,
     email        TEXT,
     is_admin     INTEGER NOT NULL DEFAULT 0,
+    can_print    INTEGER NOT NULL DEFAULT 1,
     created_at   REAL NOT NULL
 );
 
@@ -67,12 +68,25 @@ CREATE TABLE IF NOT EXISTS credentials (
     created_at   REAL NOT NULL,
     UNIQUE(provider, provider_uid)
 );
+
+CREATE TABLE IF NOT EXISTS user_printer_access (
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    printer_id INTEGER NOT NULL REFERENCES printers(id) ON DELETE CASCADE,
+    PRIMARY KEY(user_id, printer_id)
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL DEFAULT ''
+);
 """
 
 # Columns added after the first release; added to existing databases on startup.
 MIGRATIONS = {
     "printers": {"camera": "INTEGER NOT NULL DEFAULT 1"},
-    "jobs": {"ams_mapping": "TEXT", "edit_token": "TEXT NOT NULL DEFAULT ''"},
+    "jobs": {"ams_mapping": "TEXT", "edit_token": "TEXT NOT NULL DEFAULT ''",
+             "user_id": "INTEGER REFERENCES users(id) ON DELETE SET NULL"},
+    "users": {"can_print": "INTEGER NOT NULL DEFAULT 1"},
 }
 
 with _lock:
@@ -297,6 +311,48 @@ def update_credential(cred_id: int, **fields):
 
 def remove_credential(cred_id: int):
     execute("DELETE FROM credentials WHERE id=?", (cred_id,))
+
+
+def get_users_by_ids(uids: list[int]) -> dict[int, dict]:
+    if not uids:
+        return {}
+    marks = ",".join("?" * len(uids))
+    return {u["id"]: u for u in query(f"SELECT * FROM users WHERE id IN ({marks})", tuple(uids))}
+
+
+# ---- settings -------------------------------------------------------------
+
+def get_setting(key: str, default: str = "") -> str:
+    row = one("SELECT value FROM settings WHERE key=?", (key,))
+    return row["value"] if row else default
+
+
+def set_setting(key: str, value: str):
+    execute("INSERT INTO settings(key, value) VALUES (?,?)"
+            " ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
+
+
+# ---- user printer access --------------------------------------------------
+
+def get_user_allowed_printers(user_id: int) -> list[int] | None:
+    """Returns a list of allowed printer IDs, or None meaning unrestricted."""
+    rows = query("SELECT printer_id FROM user_printer_access WHERE user_id=?", (user_id,))
+    return [r["printer_id"] for r in rows] if rows else None
+
+
+def set_user_printer_access(user_id: int, printer_ids: list[int]):
+    with tx() as c:
+        c.execute("DELETE FROM user_printer_access WHERE user_id=?", (user_id,))
+        for pid in printer_ids:
+            c.execute("INSERT OR IGNORE INTO user_printer_access(user_id, printer_id) VALUES (?,?)",
+                      (user_id, pid))
+
+
+def list_user_printer_access() -> dict[int, list[int]]:
+    result: dict[int, list[int]] = {}
+    for r in query("SELECT user_id, printer_id FROM user_printer_access"):
+        result.setdefault(r["user_id"], []).append(r["printer_id"])
+    return result
 
 
 def requeue_job(jid: int):

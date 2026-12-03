@@ -542,11 +542,18 @@ class Manager:
                 except ams.PlanError as e:
                     view["ams_error"] = str(e)
             queue.append(view)
+        history = [self.job_view(j) for j in finished]
+        uids = {j["user_id"] for j in queue + history if j.get("user_id")}
+        if uids:
+            umap = db.get_users_by_ids(list(uids))
+            for j in queue + history:
+                if j.get("user_id") and j["user_id"] in umap:
+                    j["user_name"] = umap[j["user_id"]]["display_name"]
         return {
             "now": now,
             "printers": views,
             "queue": queue,
-            "history": [self.job_view(j) for j in finished],
+            "history": history,
             "timeline": timeline,
         }
 
@@ -557,6 +564,8 @@ class Manager:
             "name": j["original_name"],
             "plate": j["plate"],
             "uploader": j["uploader"],
+            "user_id": j.get("user_id"),
+            "user_name": None,  # resolved in snapshot()
             "status": j["status"],
             "printer_id": j["printer_id"],
             "target_printer": j["target_printer"],

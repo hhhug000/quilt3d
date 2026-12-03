@@ -8,6 +8,12 @@
   <p>Slice your model, export a .gcode.3mf file, then drop it here</p>
 </div>
 
+{% if require_login and not user %}
+<p class="flash warn" style="margin-bottom:16px">
+  <span class="material-symbols-rounded" style="vertical-align:-5px;margin-right:6px">login</span>
+  <a href="/login">Log in</a> to add prints — this lab requires an account.
+</p>
+{% endif %}
 <div class="upload-layout">
   <form class="panel add" id="upload">
     <div class="add-head">
