@@ -196,7 +196,7 @@ function renderBody(el, p) {
     const done = p.state === "FINISH";
     // Filled green when pressing it starts a print; a quiet outline when it only records the bed is empty.
     action = next
-      ? `<button class="btn big go" data-clear="${p.id}">
+      ? `<button class="btn big start" data-clear="${p.id}">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></svg>
           ${done ? "Print removed – start next print" : "Bed is empty – start next print"}</button>`
       : `<button class="btn big outline" data-clear="${p.id}">
@@ -501,7 +501,7 @@ function render() {
   const queued = state.queue.filter((j) => j.status === "queued").length;
   $("#queue-count").textContent = queued ? `${queued} waiting` : "";
   setHTML($("#queue"), state.queue.map(queueRow).join("")
-    || `<div class="empty-state"><b>Nothing queued</b>Add a print above.</div>`);
+    || `<div class="empty-state"><b>Nothing queued</b>Add a print to get started.</div>`);
   setHTML($("#history"), state.history.slice(0, 8).map(historyRow).join("")
     || `<div class="empty-state">Nothing yet.</div>`);
 }
