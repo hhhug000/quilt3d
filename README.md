@@ -97,6 +97,10 @@ Accounts are tied to the GitHub account id (not the email or login name, so rena
 GitHub is fine). People can connect GitHub to an existing account from their account page, or,
 when self-registration is on, create a new account straight from the login screen.
 
+To restrict access, set a **Required organization** on the same card: only members of that
+GitHub organization will be able to sign in or register (this asks users for the `read:org`
+scope so membership — including private — can be checked).
+
 (The `QUILT_GITHUB_CLIENT_ID` / `QUILT_GITHUB_CLIENT_SECRET` environment variables still work as
 a fallback for existing deployments; anything saved in the admin panel takes priority.)
 

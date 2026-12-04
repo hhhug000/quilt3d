@@ -189,6 +189,11 @@
                  placeholder="{{ 'Leave blank to keep the current secret' if github.secret_set else 'Paste the client secret' }}">
           {% if github.secret_set %}<small class="muted">A secret is already saved. Leave blank to keep it.</small>{% endif %}
         </label>
+        <label class="field"><span>Required organization <span class="muted">(optional)</span></span>
+          <input type="text" name="github_required_org" value="{{ github.required_org }}"
+                 autocomplete="off" placeholder="e.g. my-makerspace">
+          <small class="muted">Only members of this GitHub organization can sign in or register. Leave blank to allow any GitHub account.</small>
+        </label>
         {% if github.from_env %}<p class="hint">A value is also set via environment variable; anything saved here takes priority.</p>{% endif %}
       </div>
       <div class="admin-settings-footer">

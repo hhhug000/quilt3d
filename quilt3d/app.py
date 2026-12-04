@@ -532,13 +532,17 @@ def github_callback(request: Request, code: str = "", state: str = "", error: st
     if not state or not hmac.compare_digest(state, ctx.get("state", "")):
         return bail("GitHub sign-in couldn't be verified. Please try again.")
 
+    required_org = auth.github_required_org()
     try:
-        account = auth.github_fetch_account(code, ctx["redirect_uri"])
+        account = auth.github_fetch_account(code, ctx["redirect_uri"], required_org)
     except Exception:
         log.exception("GitHub OAuth token/user request failed")
         return bail("Couldn't reach GitHub just now. Please try again.")
     if not account:
         return bail("GitHub didn't grant access. Please try again.")
+    if required_org and not account.get("in_org"):
+        return bail(f"Your GitHub account (@{account['login']}) isn't a member of the "
+                    f"{required_org} organization, which is required to sign in here.")
 
     existing = db.get_credential("github", account["id"])
 
@@ -659,6 +663,7 @@ def admin(request: Request):
             "secret_set": bool(db.get_setting("github_client_secret") or auth.GITHUB_CLIENT_SECRET),
             "from_env": bool(auth.GITHUB_CLIENT_ID or auth.GITHUB_CLIENT_SECRET),
             "callback_url": str(request.url_for("github_callback")),
+            "required_org": auth.github_required_org(),
         },
         user_printer_access=db.list_user_printer_access(),
         settings={
@@ -1135,15 +1140,18 @@ def admin_save_settings(request: Request, require_login_to_print: str = Form("")
 
 @app.post("/admin/github")
 def admin_save_github(request: Request, github_client_id: str = Form(""),
-                      github_client_secret: str = Form(""), clear: str = Form("")):
+                      github_client_secret: str = Form(""), github_required_org: str = Form(""),
+                      clear: str = Form("")):
     require_admin(request)
     if clear:
         db.set_setting("github_client_id", "")
         db.set_setting("github_client_secret", "")
+        db.set_setting("github_required_org", "")
         flash(request, "GitHub sign-in turned off.")
         return back()
     client_id = github_client_id.strip()
     db.set_setting("github_client_id", client_id)
+    db.set_setting("github_required_org", github_required_org.strip())
     # The secret field is left blank to keep the stored one; only overwrite when given.
     if github_client_secret.strip():
         db.set_setting("github_client_secret", github_client_secret.strip())
