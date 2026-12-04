@@ -8,7 +8,7 @@ import threading
 import time
 import zipfile
 
-from . import ams, errors, db
+from . import ams, errors, db, notify
 from .camera import Camera, ffmpeg_available, kind_for
 from .bambu import BambuPrinter, download_job_file
 from .config import THUMB_DIR, UPLOAD_DIR
@@ -218,9 +218,16 @@ class Manager:
     def _tick(self, p: dict):
         pid = p["id"]
         client = self.client(pid)
-        if not client or not client.online or not client.last_update:
-            return
         rt = self.runtime.setdefault(pid, {})
+        online = bool(client and client.online and client.last_update)
+        was_online = rt.get("notification_online")
+        if was_online is True and not online:
+            notify.emit("offline", printer=p)
+            rt["notification_attention"] = False
+        rt["notification_online"] = online
+        if not online:
+            return
+        assert client is not None
         state = client.state.get("gcode_state", "")
 
         if state in ACTIVE_STATES and p["bed_clear"]:
@@ -229,6 +236,10 @@ class Manager:
 
         current = db.one("SELECT * FROM jobs WHERE printer_id=? AND status IN ('uploading','printing')",
                          (pid,))
+        attention = self._needs_attention(p, client, rt, state)
+        if attention and not rt.get("notification_attention"):
+            notify.emit("attention", printer=p)
+        rt["notification_attention"] = attention
         if current and current["status"] == "printing":
             self._track(client, rt, current, state)
             return
@@ -245,6 +256,20 @@ class Manager:
                 threading.Thread(target=self._dispatch, args=(p, job, plan, client),
                                  name=f"dispatch-{job['id']}", daemon=True).start()
 
+    @staticmethod
+    def _needs_attention(p: dict, client: BambuPrinter, rt: dict, state: str) -> bool:
+        s = client.snapshot()
+        active = state in ACTIVE_STATES
+        err = s.get("print_error") or 0
+        hms = hms_entries(s.get("hms"), p["serial"])
+        hidden = rt.setdefault("hidden", set())
+        hidden &= {h["code"] for h in hms} | {f"err:{err}"}
+        hms = [h for h in hms if h["code"] not in hidden]
+        if f"err:{err}" in hidden:
+            err = 0
+        serious = [h for h in hms if h["severity"] in ("Fatal", "Serious")]
+        return bool((state == "PAUSE" and (err or hms)) or (active and err) or serious)
+
     def _track(self, client: BambuPrinter, rt: dict, job: dict, state: str):
         if state in ACTIVE_STATES:
             rt["seen_active"] = True
@@ -255,15 +280,18 @@ class Manager:
         if state == "FINISH":
             db.update_job(job["id"], status="done", finished_at=now)
             use_filament(job, 1.0)
+            notify.emit("done", job=job, printer=db.get_printer(job["printer_id"]))
         elif state == "FAILED":
             use_filament(job, (client.state.get("mc_percent") or 0) / 100)
             err = client.state.get("print_error") or 0
             db.update_job(job["id"], status="failed", finished_at=now,
                           error=f"Printer reported failure (error {err >> 16:04X}_{err & 0xFFFF:04X})"
                           if err else "Printer reported failure")
+            notify.emit("failed", job=job, printer=db.get_printer(job["printer_id"]))
         else:
             db.update_job(job["id"], status="failed", finished_at=now,
                           error=f"Print did not run (printer went to {state or 'unknown'})")
+            notify.emit("failed", job=job, printer=db.get_printer(job["printer_id"]))
         if state in ("FINISH", "FAILED"):
             db.update_printer(job["printer_id"], bed_clear=0)
         rt["seen_active"] = False
@@ -371,6 +399,7 @@ class Manager:
             db.update_job(jid, status="printing", started_at=time.time(), slot_usage=json.dumps(slot_usage(job, plan)))
             rt["seen_active"] = False
             self.attempts.pop(jid, None)
+            notify.emit("started", job=job, printer=p)
             log.info("started job %s on %s", jid, p["name"])
         except _Cancelled:
             log.info("job %s was cancelled while being sent to %s", jid, p["name"])
@@ -384,6 +413,7 @@ class Manager:
             if n >= MAX_ATTEMPTS:
                 db.update_job(jid, status="failed", printer_id=None, finished_at=time.time(),
                               error=f"Could not send to printer: {e}")
+                notify.emit("failed", job=job, printer=p)
             else:
                 db.update_job(jid, status="queued", printer_id=None,
                               error=f"Send attempt {n} failed: {e}")

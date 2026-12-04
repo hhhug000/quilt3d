@@ -16,7 +16,7 @@ from fastapi.templating import Jinja2Templates
 from itsdangerous import BadData, URLSafeTimedSerializer
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import auth, db, limits, threemf
+from . import auth, db, limits, notify, threemf
 from .bambu import probe
 from .config import ADMIN_PASSWORD, MAX_UPLOAD_MB, SECRET_KEY, THUMB_DIR, UPLOAD_DIR
 from .manager import compatible, manager, spool_matches
@@ -121,6 +121,15 @@ def back(url: str = "/admin") -> RedirectResponse:
 def index(request: Request):
     printers = [{"id": p["id"], "name": p["name"]} for p in db.list_printers() if p["enabled"]]
     return tmpl(request, "index.html", printers=printers, is_admin=is_admin(request))
+
+
+@app.get("/service-worker.js")
+def notification_service_worker():
+    return FileResponse(
+        HERE / "static" / "notify-sw.js",
+        media_type="application/javascript",
+        headers={"Service-Worker-Allowed": "/", "Cache-Control": "no-cache"},
+    )
 
 
 @app.get("/upload")
@@ -464,11 +473,131 @@ def account(request: Request):
                     "connected": f"oauth:{p['slug']}" in by_provider,
                     "login": (by_provider.get(f"oauth:{p['slug']}") or {}).get("secret")}
                    for p in db.list_oauth_providers(enabled_only=True) if auth.oauth_provider_ready(p)]
+    notification_rules = db.list_notification_rules(user["id"])
+    event_names = dict(notify.EVENTS)
+    for rule in notification_rules:
+        try:
+            selected = json.loads(rule["events"])
+        except ValueError:
+            selected = []
+        rule["event_labels"] = [event_names[event] for event in selected if event in event_names]
     return tmpl(request, "account.html", stats=stats, recent=jobs[:12], printer_names=printer_names,
                 limits=limits.summary(user["id"]), username=username, admin=is_admin(request),
                 github_login=github["secret"] if github else None,
                 oauth_links=oauth_links, can_disconnect=len(creds) > 1,
+                notification_rules=notification_rules, notification_events=notify.EVENTS,
+                notification_printers=db.list_printers(), push_public_key=notify.vapid_public_key(),
+                push_available=notify.push_available(),
+                push_subscription_count=db.count_push_subscriptions(user["id"]),
                 flash=request.session.pop("flash", None))
+
+
+def _notification_user(request: Request) -> dict:
+    user = current_user(request)
+    if not user:
+        raise HTTPException(401, "Sign in to manage notifications")
+    return user
+
+
+@app.post("/account/notifications/rules")
+def add_notification_rule(
+    request: Request,
+    scope: str = Form(...),
+    events: list[str] | None = Form(None),
+    channel: str = Form(...),
+    printer_id: str = Form(""),
+    webhook_url: str = Form(""),
+):
+    user = _notification_user(request)
+    selected_events = list(dict.fromkeys(events or []))
+    if scope not in notify.SCOPES or channel not in ("push", "webhook"):
+        raise HTTPException(400, "Invalid notification scope or channel")
+    if not selected_events or any(event not in notify.EVENT_KEYS for event in selected_events):
+        raise HTTPException(400, "Choose at least one valid event")
+    if scope == "mine" and any(event in notify.PRINTER_EVENTS for event in selected_events):
+        flash(request, "Printer health events require a printer or all-printers scope.", "error")
+        return back("/account")
+    if len(db.list_notification_rules(user["id"])) >= 25:
+        flash(request, "You can have up to 25 notification rules.", "error")
+        return back("/account")
+
+    selected_printer = None
+    if scope == "printer":
+        if not printer_id.isdigit() or not (selected_printer := db.get_printer(int(printer_id))):
+            raise HTTPException(400, "Choose a printer for this rule")
+    if channel == "push" and not notify.push_available():
+        flash(request, "Browser push is unavailable because cryptography is not installed.", "error")
+        return back("/account")
+
+    webhook_url = webhook_url.strip()
+    if channel == "webhook":
+        if len(webhook_url) > 2048 or not notify.validate_webhook_url(webhook_url):
+            flash(request, "Webhook URL must use HTTPS and resolve only to public IP addresses.", "error")
+            return back("/account")
+    else:
+        webhook_url = ""
+    db.add_notification_rule(
+        user_id=user["id"], scope=scope,
+        printer_id=selected_printer["id"] if selected_printer else None,
+        events=json.dumps(selected_events), channel=channel, webhook_url=webhook_url,
+    )
+    flash(request, "Notification rule added.")
+    return back("/account")
+
+
+@app.post("/account/notifications/rules/{rid}/toggle")
+def toggle_notification_rule(request: Request, rid: int):
+    user = _notification_user(request)
+    rule = db.get_notification_rule(rid)
+    if not rule or rule["user_id"] != user["id"]:
+        raise HTTPException(404)
+    db.update_notification_rule(rid, enabled=0 if rule["enabled"] else 1)
+    return back("/account")
+
+
+@app.post("/account/notifications/rules/{rid}/delete")
+def delete_notification_rule(request: Request, rid: int):
+    user = _notification_user(request)
+    rule = db.get_notification_rule(rid)
+    if not rule or rule["user_id"] != user["id"]:
+        raise HTTPException(404)
+    db.delete_notification_rule(rid)
+    flash(request, "Notification rule removed.")
+    return back("/account")
+
+
+@app.post("/api/notifications/push")
+def register_push_subscription(request: Request, subscription: dict = Body(...)):
+    user = _notification_user(request)
+    endpoint = subscription.get("endpoint")
+    keys = subscription.get("keys")
+    if not notify.push_available():
+        raise HTTPException(503, "Browser push is unavailable")
+    if (not isinstance(endpoint, str) or len(endpoint) > 2048
+            or not notify.valid_push_endpoint(endpoint)
+            or not isinstance(keys, dict)
+            or not isinstance(keys.get("p256dh"), str)
+            or not isinstance(keys.get("auth"), str)
+            or len(keys["p256dh"]) > 256 or len(keys["auth"]) > 256):
+        raise HTTPException(400, "Invalid browser push subscription")
+    subscriptions = db.list_push_subscriptions(user["id"])
+    if endpoint not in {sub["endpoint"] for sub in subscriptions} and len(subscriptions) >= 10:
+        raise HTTPException(400, "You can connect up to 10 browsers")
+    db.add_push_subscription(user["id"], endpoint, keys["p256dh"], keys["auth"])
+    return {"ok": True}
+
+
+@app.post("/api/notifications/push/remove")
+def remove_push_subscription(request: Request, endpoint: str = Body(embed=True)):
+    user = _notification_user(request)
+    db.delete_user_push_subscription(user["id"], endpoint)
+    return {"ok": True}
+
+
+@app.post("/api/notifications/push/test")
+def test_push_notifications(request: Request):
+    user = _notification_user(request)
+    return {"sent": notify.send_test(user["id"])}
 
 
 @app.get("/register")

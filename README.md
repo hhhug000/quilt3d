@@ -10,6 +10,8 @@ network (LAN mode). No Bambu cloud account needed.
   presses *Bed is clear*, then the next job in the queue starts automatically.
 - **Admin dashboard** – add printers, pause/resume/stop, see health warnings,
   and manage the queue.
+- **Notifications** – browser push and HTTPS webhooks, with per-event rules scoped
+  to your prints, one printer, or all printers and users.
 
 ## Tested printers
 
@@ -80,6 +82,7 @@ Then open http://localhost:8000. The admin page is at `/admin`.
 | `QUILT_MAX_UPLOAD_MB` | `512` | Largest file people can upload |
 | `QUILT_HOST` / `QUILT_PORT` | `0.0.0.0` / `8000` | Where the web page is served |
 | `QUILT_GITHUB_CLIENT_ID` / `QUILT_GITHUB_CLIENT_SECRET` | unset | Optional fallback for GitHub sign-in; normally set in the admin panel |
+| `QUILT_VAPID_SUBJECT` | `mailto:admin@quilt3d.local` | Contact URI used by browser push services |
 
 </details>
 
@@ -138,6 +141,17 @@ Quota usage is kept separately from print history, so clearing history does not
 reset a user's current-period usage. Admins can choose how cancelled prints count
 in **Settings**: use the full estimate, scale by printer progress, use elapsed
 print time, or exclude cancelled prints.
+
+## Notifications
+
+Sign in and open **Account → Notifications** to add rules for print started,
+finished, failed, printer attention, and printer offline events. A rule can cover
+your own prints, all events on one printer, or all users and printers. Each rule
+can deliver to browser push or an HTTPS webhook. Browser push works on HTTPS
+sites and on localhost; each browser must be enabled separately. Webhooks are
+sent as JSON and are restricted to HTTPS destinations that resolve to public
+IP addresses. The VAPID key pair is stored in the application database, so keep
+the database in your normal backups.
 
 ## Adding a printer
 

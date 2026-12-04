@@ -6,3 +6,4 @@ python-multipart>=0.0.9
 itsdangerous>=2.2
 paho-mqtt>=2.1
 segno>=1.6
+cryptography>=42

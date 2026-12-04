@@ -150,6 +150,30 @@ CREATE TABLE IF NOT EXISTS audit_log (
     detail  TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS audit_log_ts ON audit_log(ts DESC);
+
+-- Browser push subscriptions (one per browser/device a user has opted in from).
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+    id         INTEGER PRIMARY KEY,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    endpoint   TEXT NOT NULL UNIQUE,
+    p256dh     TEXT NOT NULL,
+    auth       TEXT NOT NULL,
+    created_at REAL NOT NULL
+);
+
+-- What a user wants to be told about. scope: 'mine' (their own prints), 'printer'
+-- (everything on printer_id), or 'all'. events is a JSON list; channel is 'push' or 'webhook'.
+CREATE TABLE IF NOT EXISTS notification_rules (
+    id          INTEGER PRIMARY KEY,
+    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    scope       TEXT NOT NULL DEFAULT 'mine',
+    printer_id  INTEGER REFERENCES printers(id) ON DELETE CASCADE,
+    events      TEXT NOT NULL DEFAULT '[]',
+    channel     TEXT NOT NULL DEFAULT 'push',
+    webhook_url TEXT NOT NULL DEFAULT '',
+    enabled     INTEGER NOT NULL DEFAULT 1,
+    created_at  REAL NOT NULL
+);
 """
 
 # Columns added after the first release; added to existing databases on startup.
@@ -588,6 +612,71 @@ def clear_audit() -> int:
     n = one("SELECT COUNT(*) AS n FROM audit_log")["n"]
     execute("DELETE FROM audit_log")
     return n
+
+
+# ---- push subscriptions ---------------------------------------------------
+
+def add_push_subscription(user_id: int, endpoint: str, p256dh: str, auth: str):
+    """Store (or move to this user) a browser push subscription, keyed on its endpoint."""
+    execute(
+        "INSERT INTO push_subscriptions(user_id, endpoint, p256dh, auth, created_at) VALUES (?,?,?,?,?) "
+        "ON CONFLICT(endpoint) DO UPDATE SET user_id=excluded.user_id, p256dh=excluded.p256dh, auth=excluded.auth",
+        (user_id, endpoint, p256dh, auth, time.time()),
+    )
+
+
+def list_push_subscriptions(user_id: int | None = None) -> list[dict]:
+    if user_id is None:
+        return query("SELECT * FROM push_subscriptions")
+    return query("SELECT * FROM push_subscriptions WHERE user_id=?", (user_id,))
+
+
+def delete_push_subscription(endpoint: str):
+    execute("DELETE FROM push_subscriptions WHERE endpoint=?", (endpoint,))
+
+
+def delete_user_push_subscription(user_id: int, endpoint: str):
+    execute("DELETE FROM push_subscriptions WHERE user_id=? AND endpoint=?", (user_id, endpoint))
+
+
+def count_push_subscriptions(user_id: int) -> int:
+    return one("SELECT COUNT(*) AS n FROM push_subscriptions WHERE user_id=?", (user_id,))["n"]
+
+
+# ---- notification rules ---------------------------------------------------
+
+def list_notification_rules(user_id: int | None = None, enabled_only: bool = False) -> list[dict]:
+    sql, args = "SELECT * FROM notification_rules", []
+    where = []
+    if user_id is not None:
+        where.append("user_id=?"); args.append(user_id)
+    if enabled_only:
+        where.append("enabled=1")
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    return query(sql + " ORDER BY id", tuple(args))
+
+
+def get_notification_rule(rid: int) -> dict | None:
+    return one("SELECT * FROM notification_rules WHERE id=?", (rid,))
+
+
+def add_notification_rule(**fields) -> int:
+    fields = {"created_at": time.time(), **fields}
+    cols = ", ".join(fields)
+    marks = ",".join("?" * len(fields))
+    return execute(f"INSERT INTO notification_rules({cols}) VALUES ({marks})", tuple(fields.values()))
+
+
+def update_notification_rule(rid: int, **fields):
+    if not fields:
+        return
+    cols = ", ".join(f"{k}=?" for k in fields)
+    execute(f"UPDATE notification_rules SET {cols} WHERE id=?", (*fields.values(), rid))
+
+
+def delete_notification_rule(rid: int):
+    execute("DELETE FROM notification_rules WHERE id=?", (rid,))
 
 
 # ---- oauth providers ------------------------------------------------------

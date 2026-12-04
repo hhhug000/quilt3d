@@ -54,6 +54,94 @@
   <div class="side">
     <section>
       <div class="head">
+        <span class="material-symbols-rounded">notifications</span>
+        <h2>Notifications</h2>
+      </div>
+      <div class="panel limits notification-panel">
+        <div class="notification-push" data-public-key="{{ push_public_key }}"
+             data-enabled="{{ '1' if push_available else '0' }}"
+             data-subscriptions="{{ push_subscription_count }}">
+          <div>
+            <b>Browser push</b>
+            <p class="muted small" id="notification-status">
+              {% if not push_available %}Browser push is unavailable. Install the cryptography dependency and restart.
+              {% elif push_subscription_count %}{{ push_subscription_count }} browser{{ "" if push_subscription_count == 1 else "s" }} connected.
+              {% else %}Get alerts even when this page is closed. Push requires HTTPS (localhost is supported).{% endif %}
+            </p>
+          </div>
+          <div class="notification-actions">
+            <button type="button" class="btn sm" id="notification-push"
+                    {% if not push_available %}disabled{% endif %}>
+              {{ "Manage browser push" if push_subscription_count else "Enable browser push" }}
+            </button>
+            <button type="button" class="btn sm" id="notification-test"
+                    {% if not push_subscription_count %}disabled{% endif %}>Send test</button>
+          </div>
+        </div>
+
+        <h3>Notification rules</h3>
+        {% if notification_rules %}
+        <div class="notification-rules">
+          {% for rule in notification_rules %}
+          <div class="notification-rule">
+            <div class="grow">
+              <b>{{ "Everything" if rule.scope == "all" else "Your prints" if rule.scope == "mine" else "Printer · " ~ printer_names.get(rule.printer_id, "removed printer") }}</b>
+              <span class="muted small">{{ rule.event_labels|join(", ") or "No events selected" }} · {{ "Browser push" if rule.channel == "push" else "Webhook" }}</span>
+            </div>
+            <span class="notification-disabled">{{ "On" if rule.enabled else "Off" }}</span>
+            <form method="post" action="/account/notifications/rules/{{ rule.id }}/toggle">
+              <button class="btn sm">{{ "Turn off" if rule.enabled else "Turn on" }}</button>
+            </form>
+            <form method="post" action="/account/notifications/rules/{{ rule.id }}/delete">
+              <button class="btn sm link danger">Remove</button>
+            </form>
+          </div>
+          {% endfor %}
+        </div>
+        {% else %}
+        <p class="muted small">Choose which print or printer events should reach you.</p>
+        {% endif %}
+
+        <form class="notification-form" method="post" action="/account/notifications/rules">
+          <label>Scope
+            <select name="scope" id="notification-scope">
+              <option value="mine">My prints</option>
+              <option value="printer">Everything on one printer</option>
+              <option value="all">All printers and users</option>
+            </select>
+          </label>
+          <label id="notification-printer-field">Printer
+            <select name="printer_id">
+              <option value="">Choose a printer</option>
+              {% for p in notification_printers %}<option value="{{ p.id }}">{{ p.name }}</option>{% endfor %}
+            </select>
+          </label>
+          <fieldset>
+            <legend>Events</legend>
+            <div class="notification-events">
+              {% for key, label in notification_events %}
+              <label><input type="checkbox" name="events" value="{{ key }}"> {{ label }}</label>
+              {% endfor %}
+            </div>
+            <p class="muted small" id="notification-event-help">Printer health alerts require a printer or all-printers scope.</p>
+          </fieldset>
+          <label>Delivery
+            <select name="channel" id="notification-channel">
+              <option value="push">Browser push</option>
+              <option value="webhook">Webhook</option>
+            </select>
+          </label>
+          <label id="notification-webhook-field">Webhook URL
+            <input name="webhook_url" type="url" placeholder="https://example.com/webhook" maxlength="2048">
+            <span class="muted small">HTTPS only; destinations must resolve to public IP addresses.</span>
+          </label>
+          <button class="btn primary" type="submit">Add rule</button>
+        </form>
+      </div>
+    </section>
+
+    <section>
+      <div class="head">
         <span class="material-symbols-rounded">speed</span>
         <h2>Your limits</h2>
       </div>
@@ -127,3 +215,4 @@
   </div>
 </section>
 {% endblock %}
+{% block scripts %}<script src="/static/notifications.js" defer></script>{% endblock %}
