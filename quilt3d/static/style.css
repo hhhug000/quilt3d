@@ -455,6 +455,8 @@ dialog.confirm { width: min(460px, calc(100vw - 32px)); }
 .btn.github svg { width: 20px; height: 20px; fill: currentColor; }
 .account-github { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .account-github svg { width: 18px; height: 18px; fill: currentColor; flex: none; }
+.account-providers { display: flex; flex-direction: column; gap: 10px; }
+.account-github .material-symbols-rounded { font-size: 18px; flex: none; }
 .github-steps { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; }
 .github-steps code.copyable { display: inline-block; margin-top: 4px; padding: 4px 8px; border-radius: var(--r-sm);
   background: var(--sc-high); user-select: all; word-break: break-all; }

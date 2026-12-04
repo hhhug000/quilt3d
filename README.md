@@ -101,6 +101,18 @@ To restrict access, set a **Required organization** on the same card: only membe
 GitHub organization will be able to sign in or register (this asks users for the `read:org`
 scope so membership — including private — can be checked).
 
+### Other OAuth / OpenID providers (optional)
+
+Under **Admin → Settings → OAuth / OpenID providers** you can add any number of OAuth2
+providers (Google, Microsoft, GitLab, Authentik, Keycloak, …). For each one, give it a name
+and its **Authorization**, **Token**, and **Userinfo** URLs, the **Client ID/secret**, the
+**scopes** (e.g. `openid email profile`), and the userinfo keys to read the stable user id
+(`sub` for OpenID), display name, and login/email from. Register the callback URL shown on the
+provider's card with your provider.
+
+Like GitHub, each account is tied to the provider's user id, so people can sign in, register
+(when self-registration is on), or connect/disconnect the provider from their account page.
+
 (The `QUILT_GITHUB_CLIENT_ID` / `QUILT_GITHUB_CLIENT_SECRET` environment variables still work as
 a fallback for existing deployments; anything saved in the admin panel takes priority.)
 

@@ -48,15 +48,20 @@ OAUTH_PATH = "/auth/github"
 OAUTH_MAX_AGE = 600
 
 
+def _strftime(fmt: str, t: time.struct_time) -> str:
+    # %-d (no leading zero) is glibc-only; drop the day in by hand so this works on Windows too.
+    return time.strftime(fmt, t).replace("{d}", str(t.tm_mday))
+
+
 def _when(ts: float | None) -> str:
     if not ts:
         return ""
     t = time.localtime(ts)
-    return time.strftime("%-d %b, %H:%M" if t.tm_year == time.localtime().tm_year else "%-d %b %Y", t)
+    return _strftime("{d} %b, %H:%M" if t.tm_year == time.localtime().tm_year else "{d} %b %Y", t)
 
 
 templates.env.filters["when"] = _when
-templates.env.filters["day"] = lambda ts: time.strftime("%-d %B %Y", time.localtime(ts)) if ts else ""
+templates.env.filters["day"] = lambda ts: _strftime("{d} %B %Y", time.localtime(ts)) if ts else ""
 
 
 def current_user(request: Request) -> dict | None:
@@ -71,10 +76,17 @@ def is_admin(request: Request) -> bool:
     return bool(u and u["is_admin"])
 
 
+def _signin_providers() -> list[dict]:
+    """Enabled, fully-configured generic OAuth providers, for the sign-in buttons."""
+    return [{"slug": p["slug"], "name": p["name"]} for p in db.list_oauth_providers(enabled_only=True)
+            if auth.oauth_provider_ready(p)]
+
+
 def tmpl(request: Request, name: str, status_code: int = 200, **ctx):
     return templates.TemplateResponse(
         request, name,
-        {"user": current_user(request), "github_enabled": auth.github_enabled(), **ctx},
+        {"user": current_user(request), "github_enabled": auth.github_enabled(),
+         "oauth_providers": _signin_providers(), **ctx},
         status_code=status_code)
 
 
@@ -433,12 +445,17 @@ def account(request: Request):
         "member_since": user["created_at"],
     }
     creds = db.get_user_credentials(user["id"])
+    by_provider = {c["provider"]: c for c in creds}
     username = next((c["provider_uid"] for c in creds if c["provider"] == "password"), "")
-    github = next((c for c in creds if c["provider"] == "github"), None)
+    github = by_provider.get("github")
+    oauth_links = [{"slug": p["slug"], "name": p["name"],
+                    "connected": f"oauth:{p['slug']}" in by_provider,
+                    "login": (by_provider.get(f"oauth:{p['slug']}") or {}).get("secret")}
+                   for p in db.list_oauth_providers(enabled_only=True) if auth.oauth_provider_ready(p)]
     return tmpl(request, "account.html", stats=stats, recent=jobs[:12], printer_names=printer_names,
                 limits=limits.summary(user["id"]), username=username, admin=is_admin(request),
                 github_login=github["secret"] if github else None,
-                can_disconnect_github=len(creds) > 1,
+                oauth_links=oauth_links, can_disconnect=len(creds) > 1,
                 flash=request.session.pop("flash", None))
 
 
@@ -544,58 +561,149 @@ def github_callback(request: Request, code: str = "", state: str = "", error: st
         return bail(f"Your GitHub account (@{account['login']}) isn't a member of the "
                     f"{required_org} organization, which is required to sign in here.")
 
-    existing = db.get_credential("github", account["id"])
+    return _complete_oauth(request, "github", "GitHub", account, ctx, finish, bail)
 
-    # Attaching GitHub to the account you're already signed in as.
+
+def _complete_oauth(request, provider_key, label, account, ctx, finish, bail):
+    """Shared tail of every OAuth callback: log in a known account, attach to the signed-in
+    account (action=link), or register a new one. provider_key is the credentials.provider
+    value ("github" or "oauth:<slug>")."""
+    existing = db.get_credential(provider_key, account["id"])
+    who = f"{label} account" + (f" ({account['login']})" if account.get("login") else "")
+
+    # Attaching to the account you're already signed in as.
     if ctx.get("action") == "link":
         user = db.get_user(ctx.get("uid")) if ctx.get("uid") else None
         if not user:
-            return bail("Your session expired. Log in and try connecting GitHub again.")
+            return bail(f"Your session expired. Log in and try connecting {label} again.")
         if existing and existing["user_id"] != user["id"]:
-            flash(request, f"That GitHub account (@{account['login']}) is already linked to another account.", "error")
+            flash(request, f"That {who} is already linked to another account.", "error")
         elif existing:
-            flash(request, "That GitHub account is already connected.")
+            flash(request, f"That {who} is already connected.")
         else:
-            db.add_credential(user["id"], "github", account["id"], account["login"])
-            flash(request, f"Connected GitHub account @{account['login']}.")
+            db.add_credential(user["id"], provider_key, account["id"], account["login"])
+            flash(request, f"Connected {who}.")
         request.session["user_id"] = user["id"]
         return finish(RedirectResponse("/account", status_code=303))
 
-    # Signing in. A known GitHub account logs straight in.
+    # Signing in. A known account logs straight in.
     if existing:
         if account["login"] and existing["secret"] != account["login"]:
-            db.update_credential(existing["id"], secret=account["login"])  # keep display name fresh
+            db.update_credential(existing["id"], secret=account["login"])  # keep display fresh
         request.session["user_id"] = existing["user_id"]
         return finish(RedirectResponse(ctx.get("next", "/"), status_code=303))
 
-    # Unknown GitHub account: register, if sign-ups are open.
+    # Unknown account: register, if sign-ups are open.
     if db.get_setting("self_registration_enabled", "0") != "1":
-        return bail("This GitHub account isn't linked to anyone yet, and sign-ups are closed. "
-                    "Ask an admin to create your account, then connect GitHub from your account page.")
+        return bail(f"This {label} account isn't linked to anyone yet, and sign-ups are closed. "
+                    f"Ask an admin to create your account, then connect {label} from your account page.")
     can_print = db.get_setting("registration_default_can_print", "0") == "1"
     uid = db.create_user(account["name"], can_print=can_print)
-    db.add_credential(uid, "github", account["id"], account["login"])
+    db.add_credential(uid, provider_key, account["id"], account["login"])
     db.set_user_printer_access(uid, json.loads(db.get_setting("registration_default_printer_ids", "[]")))
     request.session["user_id"] = uid
     return finish(RedirectResponse("/account", status_code=303))
 
 
+# ---- Generic OAuth providers ----------------------------------------------
+
+@app.get("/auth/oauth/{slug}/start")
+def oauth_start(request: Request, slug: str, action: str = "login", next: str = "/"):
+    provider = db.get_oauth_provider_by_slug(slug)
+    if not provider or not provider["enabled"] or not auth.oauth_provider_ready(provider):
+        raise HTTPException(404)
+    user = current_user(request)
+    if action == "link" and not user:
+        return RedirectResponse("/login", status_code=303)
+    state = secrets.token_urlsafe(16)
+    redirect_uri = str(request.url_for("oauth_callback", slug=slug))
+    ticket = _oauth.dumps({
+        "state": state,
+        "action": "link" if action == "link" else "login",
+        "next": _safe_next(next),
+        "uid": user["id"] if user else None,
+        "redirect_uri": redirect_uri,
+    })
+    resp = RedirectResponse(auth.oauth_authorize_url(provider, state, redirect_uri), status_code=303)
+    resp.set_cookie(OAUTH_COOKIE, ticket, max_age=OAUTH_MAX_AGE, httponly=True, samesite="lax",
+                    secure=request.url.scheme == "https", path=f"/auth/oauth/{slug}")
+    return resp
+
+
+@app.get("/auth/oauth/{slug}/callback", name="oauth_callback")
+def oauth_callback(request: Request, slug: str, code: str = "", state: str = "", error: str = ""):
+    provider = db.get_oauth_provider_by_slug(slug)
+    if not provider or not provider["enabled"] or not auth.oauth_provider_ready(provider):
+        raise HTTPException(404)
+    cookie_path = f"/auth/oauth/{slug}"
+    label = provider["name"]
+
+    def finish(resp: Response) -> Response:
+        resp.delete_cookie(OAUTH_COOKIE, path=cookie_path)
+        return resp
+
+    def bail(msg: str) -> Response:
+        return finish(tmpl(request, "user_login.html", status_code=400, error=msg,
+                           registration_enabled=db.get_setting("self_registration_enabled", "0") == "1"))
+
+    ticket = request.cookies.get(OAUTH_COOKIE)
+    if error or not code or not ticket:
+        return bail(f"{label} sign-in was cancelled. Please try again.")
+    try:
+        ctx = _oauth.loads(ticket, max_age=OAUTH_MAX_AGE)
+    except BadData:
+        return bail(f"{label} sign-in expired or couldn't be verified. Please try again.")
+    if not state or not hmac.compare_digest(state, ctx.get("state", "")):
+        return bail(f"{label} sign-in couldn't be verified. Please try again.")
+
+    try:
+        account = auth.oauth_fetch_account(provider, code, ctx["redirect_uri"])
+    except Exception:
+        log.exception("OAuth token/userinfo request failed for provider %s", slug)
+        return bail(f"Couldn't reach {label} just now. Please try again.")
+    if not account:
+        return bail(f"{label} didn't grant access. Please try again.")
+
+    return _complete_oauth(request, f"oauth:{slug}", label, account, ctx, finish, bail)
+
+
+@app.post("/account/oauth/{slug}/disconnect")
+def oauth_disconnect(request: Request, slug: str):
+    return _disconnect_provider(request, f"oauth:{slug}")
+
+
 @app.post("/account/github/disconnect")
 def github_disconnect(request: Request):
+    return _disconnect_provider(request, "github")
+
+
+def _disconnect_provider(request: Request, provider_key: str) -> RedirectResponse:
     user = current_user(request)
     if not user:
         raise HTTPException(303, headers={"Location": "/login"})
     creds = db.get_user_credentials(user["id"])
-    github = next((c for c in creds if c["provider"] == "github"), None)
-    if not github:
-        flash(request, "No GitHub account is connected.", "error")
+    cred = next((c for c in creds if c["provider"] == provider_key), None)
+    label = _provider_label(provider_key)
+    if not cred:
+        flash(request, f"No {label} account is connected.", "error")
     elif len(creds) == 1:
         # It's their only way in — don't lock them out.
-        flash(request, "Set a password before disconnecting GitHub, or you'd be locked out.", "error")
+        flash(request, f"Set a password before disconnecting {label}, or you'd be locked out.", "error")
     else:
-        db.remove_credential(github["id"])
-        flash(request, "Disconnected your GitHub account.")
+        db.remove_credential(cred["id"])
+        flash(request, f"Disconnected your {label} account.")
     return RedirectResponse("/account", status_code=303)
+
+
+def _provider_label(provider_key: str) -> str:
+    """Human name for a credentials.provider value ('github' or 'oauth:<slug>')."""
+    if provider_key == "github":
+        return "GitHub"
+    if provider_key.startswith("oauth:"):
+        p = db.get_oauth_provider_by_slug(provider_key[len("oauth:"):])
+        if p:
+            return p["name"]
+    return "account"
 
 
 @app.get("/admin/login")
@@ -665,6 +773,9 @@ def admin(request: Request):
             "callback_url": str(request.url_for("github_callback")),
             "required_org": auth.github_required_org(),
         },
+        oauth_admin=[{**p, "ready": auth.oauth_provider_ready(p),
+                      "callback_url": str(request.url_for("oauth_callback", slug=p["slug"]))}
+                     for p in db.list_oauth_providers()],
         user_printer_access=db.list_user_printer_access(),
         settings={
             "require_login_to_print": db.get_setting("require_login_to_print", "0") == "1",
@@ -1159,6 +1270,88 @@ def admin_save_github(request: Request, github_client_id: str = Form(""),
         flash(request, "Saved the Client ID. Add the Client Secret to finish enabling GitHub sign-in.", "warn")
     else:
         flash(request, "GitHub sign-in settings saved.")
+    return back()
+
+
+_SLUG = re.compile(r"[^a-z0-9]+")
+
+
+def _slugify(name: str, taken: set[str]) -> str:
+    base = _SLUG.sub("-", name.strip().lower()).strip("-") or "provider"
+    slug, n = base, 2
+    while slug in taken:
+        slug, n = f"{base}-{n}", n + 1
+    return slug
+
+
+def _oauth_provider_form(name, authorize_url, token_url, userinfo_url, client_id, scopes,
+                         id_field, name_field, login_field) -> dict:
+    name = name.strip()
+    urls = {"authorize_url": authorize_url.strip(), "token_url": token_url.strip(),
+            "userinfo_url": userinfo_url.strip()}
+    if not name:
+        raise ValueError("Give the provider a name.")
+    for key, val in urls.items():
+        if val and not val.startswith(("http://", "https://")):
+            raise ValueError(f"{key.replace('_', ' ').title()} must be a full http(s) URL.")
+    return dict(name=name, client_id=client_id.strip(), scopes=scopes.strip(),
+                id_field=id_field.strip() or "sub", name_field=name_field.strip() or "name",
+                login_field=login_field.strip(), **urls)
+
+
+@app.post("/admin/oauth")
+def admin_create_oauth(request: Request, name: str = Form(""), authorize_url: str = Form(""),
+                       token_url: str = Form(""), userinfo_url: str = Form(""),
+                       client_id: str = Form(""), client_secret: str = Form(""),
+                       scopes: str = Form(""), id_field: str = Form("sub"),
+                       name_field: str = Form("name"), login_field: str = Form("email")):
+    require_admin(request)
+    try:
+        fields = _oauth_provider_form(name, authorize_url, token_url, userinfo_url, client_id,
+                                      scopes, id_field, name_field, login_field)
+    except ValueError as e:
+        flash(request, str(e), "error")
+        return back()
+    taken = {p["slug"] for p in db.list_oauth_providers()}
+    db.add_oauth_provider(slug=_slugify(name, taken), client_secret=client_secret.strip(),
+                          enabled=1, **fields)
+    flash(request, f"Added OAuth provider '{fields['name']}'.")
+    return back()
+
+
+@app.post("/admin/oauth/{pid}")
+def admin_update_oauth(request: Request, pid: int, name: str = Form(""), authorize_url: str = Form(""),
+                       token_url: str = Form(""), userinfo_url: str = Form(""),
+                       client_id: str = Form(""), client_secret: str = Form(""),
+                       scopes: str = Form(""), id_field: str = Form("sub"),
+                       name_field: str = Form("name"), login_field: str = Form("email"),
+                       enabled: str = Form("")):
+    require_admin(request)
+    provider = db.get_oauth_provider(pid)
+    if not provider:
+        raise HTTPException(404)
+    try:
+        fields = _oauth_provider_form(name, authorize_url, token_url, userinfo_url, client_id,
+                                      scopes, id_field, name_field, login_field)
+    except ValueError as e:
+        flash(request, str(e), "error")
+        return back()
+    # Secret left blank keeps the stored one.
+    if client_secret.strip():
+        fields["client_secret"] = client_secret.strip()
+    db.update_oauth_provider(pid, enabled=int(bool(enabled)), **fields)
+    flash(request, f"Saved OAuth provider '{fields['name']}'.")
+    return back()
+
+
+@app.post("/admin/oauth/{pid}/delete")
+def admin_delete_oauth(request: Request, pid: int):
+    require_admin(request)
+    provider = db.get_oauth_provider(pid)
+    if not provider:
+        raise HTTPException(404)
+    db.delete_oauth_provider(pid)
+    flash(request, f"Deleted OAuth provider '{provider['name']}'.")
     return back()
 
 

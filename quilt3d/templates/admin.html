@@ -208,6 +208,76 @@
     </form>
   </div>
 
+  {% macro oauth_fields(p, editing) %}
+  <label class="field"><span>Display name</span>
+    <input type="text" name="name" value="{{ p.name if editing else '' }}" required placeholder="Google, GitLab, Authentik…"></label>
+  <label class="field"><span>Authorization URL</span>
+    <input type="url" name="authorize_url" value="{{ p.authorize_url if editing else '' }}" required placeholder="https://provider/authorize"></label>
+  <label class="field"><span>Token URL</span>
+    <input type="url" name="token_url" value="{{ p.token_url if editing else '' }}" required placeholder="https://provider/token"></label>
+  <label class="field"><span>Userinfo URL</span>
+    <input type="url" name="userinfo_url" value="{{ p.userinfo_url if editing else '' }}" required placeholder="https://provider/userinfo"></label>
+  <label class="field"><span>Client ID</span>
+    <input type="text" name="client_id" value="{{ p.client_id if editing else '' }}" autocomplete="off"></label>
+  <label class="field"><span>Client secret</span>
+    <input type="password" name="client_secret" autocomplete="off"
+           placeholder="{{ 'Leave blank to keep current secret' if editing and p.client_secret else 'Client secret' }}"></label>
+  <label class="field"><span>Scopes <span class="muted">(space separated)</span></span>
+    <input type="text" name="scopes" value="{{ p.scopes if editing else 'openid email profile' }}" placeholder="openid email profile"></label>
+  <div class="admin-choice-grid">
+    <label class="field"><span>User ID field</span>
+      <input type="text" name="id_field" value="{{ p.id_field if editing else 'sub' }}" placeholder="sub"></label>
+    <label class="field"><span>Name field</span>
+      <input type="text" name="name_field" value="{{ p.name_field if editing else 'name' }}" placeholder="name"></label>
+    <label class="field"><span>Login/email field</span>
+      <input type="text" name="login_field" value="{{ p.login_field if editing else 'email' }}" placeholder="email"></label>
+  </div>
+  <p class="hint">Fields name the keys read from the provider's userinfo response. The User ID field must be stable (OpenID uses <code>sub</code>); the Login/email field is shown as a label only.</p>
+  {% endmacro %}
+
+  <div class="panel">
+    <div class="admin-card-title">
+      <span class="material-symbols-rounded">key</span>
+      <div><h3>OAuth / OpenID providers</h3>
+        <p>Add any OAuth2 provider (Google, Microsoft, GitLab, Authentik, Keycloak…). People sign in or link it from their account page; accounts are tied to the provider's user id.</p></div>
+    </div>
+
+    {% for p in oauth_admin %}
+    <details class="panel admin-group" id="oauth-{{ p.id }}">
+      <summary>
+        <h3>{{ p.name }}</h3>
+        {% if not p.enabled %}<span class="chip ghost">Disabled</span>{% elif p.ready %}<span class="chip ok">On</span>{% else %}<span class="chip warn">Incomplete</span>{% endif %}
+        <span class="grow"></span>
+      </summary>
+      <div class="inner">
+        <p class="hint">Authorization callback URL: <code class="copyable">{{ p.callback_url }}</code></p>
+        <form method="post" action="/admin/oauth/{{ p.id }}">
+          {{ oauth_fields(p, True) }}
+          <label class="check"><input type="checkbox" name="enabled" value="1" {% if p.enabled %}checked{% endif %}> Enabled</label>
+          <div class="actions"><button class="btn primary">Save provider</button></div>
+        </form>
+        <form method="post" action="/admin/oauth/{{ p.id }}/delete"
+              onsubmit='return confirm({{ ("Delete " ~ p.name ~ "? People who signed in only with it will lose access.")|tojson }})'>
+          <button class="btn link danger small">Delete provider</button>
+        </form>
+      </div>
+    </details>
+    {% endfor %}
+
+    <details class="panel admin-create-group">
+      <summary>
+        <span class="material-symbols-rounded">add_circle</span>
+        <span>Add an OAuth provider</span>
+        <span class="muted">Any OAuth2 / OpenID service</span>
+      </summary>
+      <form method="post" action="/admin/oauth">
+        {{ oauth_fields({}, False) }}
+        <p class="hint">The callback URL to register with the provider appears here after you save.</p>
+        <div class="actions"><button class="btn primary">Add provider</button></div>
+      </form>
+    </details>
+  </div>
+
   <div class="panel admin-accounts">
     <div class="admin-card-title">
       <span class="material-symbols-rounded">admin_panel_settings</span>

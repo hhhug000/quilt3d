@@ -81,9 +81,9 @@ def _post_json(url: str, data: dict) -> dict:
         return json.load(resp)
 
 
-def _get_json(url: str, token: str) -> dict:
+def _get_json(url: str, token: str, accept: str = "application/json") -> dict:
     req = urllib.request.Request(url, headers={
-        "Accept": "application/vnd.github+json",
+        "Accept": accept,
         "Authorization": f"Bearer {token}",
         "User-Agent": "quilt3d",
     })
@@ -124,3 +124,64 @@ def github_fetch_account(code: str, redirect_uri: str, required_org: str = "") -
     if required_org:
         account["in_org"] = _github_in_org(token, required_org)
     return account
+
+
+# ---- Generic OAuth2 / OpenID providers ------------------------------------
+# Admin-configured providers (db.oauth_providers). A provider is "enabled" for sign-in once it
+# has a client id/secret and the three URLs. Accounts are keyed on provider="oauth:<slug>" and
+# the id read from userinfo[id_field], so a renamed login name never loses the link.
+
+def oauth_provider_ready(provider: dict) -> bool:
+    return all(provider.get(k) for k in
+               ("client_id", "client_secret", "authorize_url", "token_url", "userinfo_url"))
+
+
+def oauth_authorize_url(provider: dict, state: str, redirect_uri: str) -> str:
+    params = {
+        "client_id": provider["client_id"],
+        "redirect_uri": redirect_uri,
+        "response_type": "code",
+        "state": state,
+    }
+    if provider.get("scopes", "").strip():
+        params["scope"] = provider["scopes"].strip()
+    sep = "&" if "?" in provider["authorize_url"] else "?"
+    return provider["authorize_url"] + sep + urllib.parse.urlencode(params)
+
+
+def _oauth_access_token(provider: dict, code: str, redirect_uri: str) -> str | None:
+    req = urllib.request.Request(
+        provider["token_url"],
+        data=urllib.parse.urlencode({
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": redirect_uri,
+            "client_id": provider["client_id"],
+            "client_secret": provider["client_secret"],
+        }).encode(),
+        headers={"Accept": "application/json", "User-Agent": "quilt3d"},
+    )
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        raw = resp.read().decode()
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        # Some providers return the token form-encoded (e.g. ?access_token=...&token_type=...).
+        payload = {k: v[0] for k, v in urllib.parse.parse_qs(raw).items()}
+    return payload.get("access_token")
+
+
+def oauth_fetch_account(provider: dict, code: str, redirect_uri: str) -> dict | None:
+    """Exchange a code for the account at a configured provider. Returns {id, login, name} or
+    None. Raises on network errors so the caller can tell refusal from unreachable."""
+    token = _oauth_access_token(provider, code, redirect_uri)
+    if not token:
+        return None
+    info = _get_json(provider["userinfo_url"], token)
+    uid = info.get(provider["id_field"] or "sub")
+    if uid in (None, ""):
+        return None
+    login = info.get(provider["login_field"]) if provider.get("login_field") else ""
+    name = info.get(provider["name_field"]) if provider.get("name_field") else ""
+    return {"id": str(uid), "login": str(login or ""),
+            "name": str(name or login or provider["name"] + " user")}
