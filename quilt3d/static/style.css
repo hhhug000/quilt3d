@@ -449,6 +449,8 @@ dialog.confirm { width: min(460px, calc(100vw - 32px)); }
 .login h1 { font: 400 32px/1.2 var(--font); }
 .login-logo { display: grid; place-items: center; width: 60px; height: 60px; border-radius: var(--r-lg); background: var(--primary-container); }
 .login-logo .material-symbols-rounded { font-size: 30px; color: var(--on-primary-container); font-variation-settings: 'FILL' 1; }
+.admin-code-link { margin-top: -14px; text-align: center; font-size: 12px; color: var(--on-surface-var); text-decoration: none; opacity: .7; }
+.admin-code-link:hover { opacity: 1; text-decoration: underline; }
 .or-sep { display: flex; align-items: center; gap: 12px; color: var(--on-surface-var); font-size: 13px; }
 .or-sep::before, .or-sep::after { content: ""; flex: 1; height: 1px; background: var(--outline); opacity: .4; }
 .btn.github { background: #24292f; color: #fff; }
