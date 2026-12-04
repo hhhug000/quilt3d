@@ -56,7 +56,10 @@ function toast(msg, err = false) {
 // Jobs this browser uploaded can be edited/removed with the token the server gave back.
 const tokens = JSON.parse(localStorage.getItem("quilt3d-tokens") || "{}");
 const saveTokens = () => localStorage.setItem("quilt3d-tokens", JSON.stringify(tokens));
-const mine = (j) => !!(state.is_admin || tokens[j.id]);
+// A stored token only proves you uploaded an anonymous job; account-owned jobs belong to
+// that account, not to whoever holds a leftover token in this browser.
+const mine = (j) => !!(state.is_admin
+  || (tokens[j.id] && (j.user_id == null || j.user_id === state.user_id)));
 const canEdit = (j) => j.status === "queued" && mine(j);
 const canCancel = (j) => mine(j) || (state.user_id != null
   && (j.user_id === state.user_id || state.allow_cancel_any));

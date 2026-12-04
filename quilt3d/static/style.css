@@ -449,6 +449,17 @@ dialog.confirm { width: min(460px, calc(100vw - 32px)); }
 .login h1 { font: 400 32px/1.2 var(--font); }
 .login-logo { display: grid; place-items: center; width: 60px; height: 60px; border-radius: var(--r-lg); background: var(--primary-container); }
 .login-logo .material-symbols-rounded { font-size: 30px; color: var(--on-primary-container); font-variation-settings: 'FILL' 1; }
+.or-sep { display: flex; align-items: center; gap: 12px; color: var(--on-surface-var); font-size: 13px; }
+.or-sep::before, .or-sep::after { content: ""; flex: 1; height: 1px; background: var(--outline); opacity: .4; }
+.btn.github { background: #24292f; color: #fff; }
+.btn.github svg { width: 20px; height: 20px; fill: currentColor; }
+.account-github { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.account-github svg { width: 18px; height: 18px; fill: currentColor; flex: none; }
+.account-providers { display: flex; flex-direction: column; gap: 10px; }
+.account-github .material-symbols-rounded { font-size: 18px; flex: none; }
+.github-steps { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; }
+.github-steps code.copyable { display: inline-block; margin-top: 4px; padding: 4px 8px; border-radius: var(--r-sm);
+  background: var(--sc-high); user-select: all; word-break: break-all; }
 
 .aprinter { padding: 0; background: var(--sc); border-radius: var(--r-xl); box-shadow: 0 0 0 2px color-mix(in srgb, var(--st, transparent) 40%, transparent); }
 .aprinter.s-error { box-shadow: 0 0 0 2px var(--st-error); }

@@ -2,6 +2,8 @@
 {% block title %}{{ user.display_name }} · quilt3d{% endblock %}
 {% block content %}
 
+{% if flash %}<p class="flash {{ flash.kind }}">{{ flash.msg }}</p>{% endif %}
+
 <div class="page-head account-head">
   <span class="account-avatar">{{ user.display_name[0]|upper }}</span>
   <div>
@@ -71,6 +73,57 @@
         {% if not user.can_print %}<p class="flash warn">Printing is turned off for your account. Ask an admin.</p>{% endif %}
       </div>
     </section>
+
+    {% if github_enabled or oauth_links %}
+    <section>
+      <div class="head">
+        <span class="material-symbols-rounded">link</span>
+        <h2>Sign-in methods</h2>
+      </div>
+      <div class="panel limits account-providers">
+        {% if github_enabled %}
+        {% set gh_svg %}<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>{% endset %}
+        {% if github_login is not none %}
+        <div class="account-github">
+          {{ gh_svg }}
+          <span class="grow">GitHub · connected as <b>@{{ github_login or "GitHub" }}</b></span>
+          {% if can_disconnect %}
+          <form method="post" action="/account/github/disconnect"
+                onsubmit='return confirm("Disconnect your GitHub account?")'>
+            <button class="btn sm link danger">Disconnect</button>
+          </form>
+          {% endif %}
+        </div>
+        {% else %}
+        <div class="account-github">
+          {{ gh_svg }}
+          <span class="grow muted small">GitHub · not connected</span>
+          <a class="btn sm" href="/auth/github/start?action=link&amp;next=/account">Connect</a>
+        </div>
+        {% endif %}
+        {% endif %}
+
+        {% for p in oauth_links %}
+        <div class="account-github">
+          <span class="material-symbols-rounded">key</span>
+          {% if p.connected %}
+          <span class="grow">{{ p.name }} · connected{% if p.login %} as <b>{{ p.login }}</b>{% endif %}</span>
+          {% if can_disconnect %}
+          <form method="post" action="/account/oauth/{{ p.slug }}/disconnect"
+                onsubmit='return confirm({{ ("Disconnect " ~ p.name ~ "?")|tojson }})'>
+            <button class="btn sm link danger">Disconnect</button>
+          </form>
+          {% endif %}
+          {% else %}
+          <span class="grow muted small">{{ p.name }} · not connected</span>
+          <a class="btn sm" href="/auth/oauth/{{ p.slug }}/start?action=link&amp;next=/account">Connect</a>
+          {% endif %}
+        </div>
+        {% endfor %}
+        {% if not can_disconnect %}<p class="muted small">Set a password before disconnecting your only sign-in method, or you'd be locked out.</p>{% endif %}
+      </div>
+    </section>
+    {% endif %}
   </div>
 </section>
 {% endblock %}

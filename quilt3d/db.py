@@ -121,6 +121,25 @@ CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL DEFAULT ''
 );
+
+-- Admin-configured OAuth2 / OpenID providers. Each one logs in via credentials with
+-- provider = "oauth:<slug>". *_field name the keys to read out of the userinfo response.
+CREATE TABLE IF NOT EXISTS oauth_providers (
+    id             INTEGER PRIMARY KEY,
+    slug           TEXT NOT NULL UNIQUE,
+    name           TEXT NOT NULL,
+    authorize_url  TEXT NOT NULL,
+    token_url      TEXT NOT NULL,
+    userinfo_url   TEXT NOT NULL,
+    client_id      TEXT NOT NULL DEFAULT '',
+    client_secret  TEXT NOT NULL DEFAULT '',
+    scopes         TEXT NOT NULL DEFAULT '',
+    id_field       TEXT NOT NULL DEFAULT 'sub',
+    name_field     TEXT NOT NULL DEFAULT 'name',
+    login_field    TEXT NOT NULL DEFAULT 'email',
+    enabled        INTEGER NOT NULL DEFAULT 1,
+    created_at     REAL NOT NULL
+);
 """
 
 # Columns added after the first release; added to existing databases on startup.
@@ -518,6 +537,46 @@ def get_setting(key: str, default: str = "") -> str:
 def set_setting(key: str, value: str):
     execute("INSERT INTO settings(key, value) VALUES (?,?)"
             " ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
+
+
+# ---- oauth providers ------------------------------------------------------
+
+def list_oauth_providers(enabled_only: bool = False) -> list[dict]:
+    sql = "SELECT * FROM oauth_providers"
+    if enabled_only:
+        sql += " WHERE enabled=1"
+    return query(sql + " ORDER BY name COLLATE NOCASE")
+
+
+def get_oauth_provider(pid: int) -> dict | None:
+    return one("SELECT * FROM oauth_providers WHERE id=?", (pid,))
+
+
+def get_oauth_provider_by_slug(slug: str) -> dict | None:
+    return one("SELECT * FROM oauth_providers WHERE slug=?", (slug,))
+
+
+def add_oauth_provider(**fields) -> int:
+    fields = {"created_at": time.time(), **fields}
+    cols = ", ".join(fields)
+    marks = ",".join("?" * len(fields))
+    return execute(f"INSERT INTO oauth_providers({cols}) VALUES ({marks})", tuple(fields.values()))
+
+
+def update_oauth_provider(pid: int, **fields):
+    if not fields:
+        return
+    cols = ", ".join(f"{k}=?" for k in fields)
+    execute(f"UPDATE oauth_providers SET {cols} WHERE id=?", (*fields.values(), pid))
+
+
+def delete_oauth_provider(pid: int):
+    """Remove a provider and the sign-in credentials that used it (they'd be inert anyway)."""
+    p = get_oauth_provider(pid)
+    with tx() as c:
+        if p:
+            c.execute("DELETE FROM credentials WHERE provider=?", (f"oauth:{p['slug']}",))
+        c.execute("DELETE FROM oauth_providers WHERE id=?", (pid,))
 
 
 # ---- user printer access --------------------------------------------------

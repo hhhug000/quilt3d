@@ -79,8 +79,42 @@ Then open http://localhost:8000. The admin page is at `/admin`.
 | `QUILT_DATA_DIR` | `./data` | Database, uploads, previews |
 | `QUILT_MAX_UPLOAD_MB` | `512` | Largest file people can upload |
 | `QUILT_HOST` / `QUILT_PORT` | `0.0.0.0` / `8000` | Where the web page is served |
+| `QUILT_GITHUB_CLIENT_ID` / `QUILT_GITHUB_CLIENT_SECRET` | unset | Optional fallback for GitHub sign-in; normally set in the admin panel |
 
 </details>
+
+### GitHub sign-in (optional)
+
+Set this up entirely from **Admin → Settings → GitHub sign-in** — no environment variables or
+restart needed:
+
+1. At **github.com/settings/developers**, create an **OAuth App**.
+2. Set its **Authorization callback URL** to the one shown on that admin card
+   (`<your-url>/auth/github/callback`).
+3. Paste the **Client ID** and a generated **Client secret** and save.
+
+Accounts are tied to the GitHub account id (not the email or login name, so renaming on
+GitHub is fine). People can connect GitHub to an existing account from their account page, or,
+when self-registration is on, create a new account straight from the login screen.
+
+To restrict access, set a **Required organization** on the same card: only members of that
+GitHub organization will be able to sign in or register (this asks users for the `read:org`
+scope so membership — including private — can be checked).
+
+### Other OAuth / OpenID providers (optional)
+
+Under **Admin → Settings → OAuth / OpenID providers** you can add any number of OAuth2
+providers (Google, Microsoft, GitLab, Authentik, Keycloak, …). For each one, give it a name
+and its **Authorization**, **Token**, and **Userinfo** URLs, the **Client ID/secret**, the
+**scopes** (e.g. `openid email profile`), and the userinfo keys to read the stable user id
+(`sub` for OpenID), display name, and login/email from. Register the callback URL shown on the
+provider's card with your provider.
+
+Like GitHub, each account is tied to the provider's user id, so people can sign in, register
+(when self-registration is on), or connect/disconnect the provider from their account page.
+
+(The `QUILT_GITHUB_CLIENT_ID` / `QUILT_GITHUB_CLIENT_SECRET` environment variables still work as
+a fallback for existing deployments; anything saved in the admin panel takes priority.)
 
 ## User accounts and print limits
 
