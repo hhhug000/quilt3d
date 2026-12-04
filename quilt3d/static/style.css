@@ -538,6 +538,12 @@ dialog.confirm { width: min(460px, calc(100vw - 32px)); }
 .admin-group .inner { display: flex; flex-direction: column; gap: 16px; padding: 0 22px 22px; }
 .admin-group form > .field { max-width: 440px; }
 .admin-group .limit-fields { margin: 16px 0; }
+.audit-log { display: flex; flex-direction: column; max-height: 380px; overflow-y: auto; }
+.audit-row { display: grid; grid-template-columns: 150px 160px 1fr; gap: 14px; align-items: baseline; padding: 7px 2px; border-bottom: 1px solid var(--outline); }
+.audit-row:last-child { border-bottom: none; }
+.audit-when { white-space: nowrap; }
+.audit-actor { font-weight: 500; overflow-wrap: anywhere; }
+@media (max-width: 720px) { .audit-row { grid-template-columns: 1fr; gap: 1px; } }
 .admin-create-group, .admin-create-account { margin-top: 16px; padding: 0; overflow: hidden; }
 .admin-create-group > summary, .admin-create-account > summary { min-height: 64px; }
 .admin-create-group > summary > .material-symbols-rounded,

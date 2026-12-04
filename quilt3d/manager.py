@@ -236,7 +236,8 @@ class Manager:
             return
 
         if (p["enabled"] and p["bed_clear"] and state in READY_STATES
-                and time.time() >= rt.get("cooldown_until", 0)):
+                and time.time() >= rt.get("cooldown_until", 0)
+                and not db.in_quiet_hours()):
             found = self._next_job_for(p, client.snapshot())
             if found and self._claim(found[0]["id"], pid):
                 job, plan = found

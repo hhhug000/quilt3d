@@ -300,6 +300,62 @@
       {% endfor %}
     </div>
   </div>
+
+  <details class="panel admin-group">
+    <summary>
+      <span class="material-symbols-rounded">bedtime</span>
+      <h3>Quiet hours</h3>
+      {% if quiet.enabled %}{% if quiet.active_now %}<span class="chip warn">Active now</span>{% else %}<span class="chip ok">On</span>{% endif %}{% else %}<span class="chip ghost">Off</span>{% endif %}
+      <span class="grow"></span>
+      <span class="muted small">Hold new prints overnight</span>
+    </summary>
+    <div class="inner">
+      <form method="post" action="/admin/quiet-hours" class="admin-settings-form">
+        <p class="hint">Prints already running keep going and finish normally; the queue just won't start a new print until the window ends.</p>
+        <label class="check">
+          <input type="checkbox" name="quiet_hours_enabled" value="1" {% if quiet.enabled %}checked{% endif %}>
+          Hold new prints during quiet hours
+        </label>
+        <div class="admin-choice-grid">
+          <label class="field"><span>From</span>
+            <input type="time" name="quiet_start" value="{{ quiet.start }}" required></label>
+          <label class="field"><span>Until</span>
+            <input type="time" name="quiet_end" value="{{ quiet.end }}" required></label>
+        </div>
+        <p class="hint">Times use the server's local clock. A window like 22:00 to 07:00 wraps past midnight.</p>
+        <div class="actions"><button class="btn primary">Save quiet hours</button></div>
+      </form>
+    </div>
+  </details>
+
+  <details class="panel admin-group">
+    <summary>
+      <span class="material-symbols-rounded">receipt_long</span>
+      <h3>Audit log</h3>
+      <span class="chip ghost">{{ audit_log|length }}</span>
+      <span class="grow"></span>
+      <span class="muted small">Recent admin actions</span>
+    </summary>
+    <div class="inner">
+      {% if audit_log %}
+      <div class="audit-log">
+        {% for e in audit_log %}
+        <div class="audit-row">
+          <span class="audit-when muted small">{{ e.ts|when }}</span>
+          <span class="audit-actor">{{ e.actor }}</span>
+          <span class="audit-action">{{ e.action }}{% if e.detail %} <span class="muted">— {{ e.detail }}</span>{% endif %}</span>
+        </div>
+        {% endfor %}
+      </div>
+      <form method="post" action="/admin/audit/clear" class="actions"
+            onsubmit="return confirm('Clear the entire audit log? This cannot be undone.')">
+        <button class="btn link danger small">Clear audit log</button>
+      </form>
+      {% else %}
+      <p class="muted small">No admin actions recorded yet.</p>
+      {% endif %}
+    </div>
+  </details>
 </section>
 
 <section>

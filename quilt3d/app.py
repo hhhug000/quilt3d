@@ -99,6 +99,18 @@ def flash(request: Request, msg: str, kind: str = "ok"):
     request.session["flash"] = {"msg": msg, "kind": kind}
 
 
+def _actor(request: Request) -> str:
+    """A human label for whoever is making an admin request, for the audit log."""
+    u = current_user(request)
+    if u:
+        return f"{u['display_name']} (admin)" if u["is_admin"] else u["display_name"]
+    return "admin code" if request.session.get("admin") else "unknown"
+
+
+def audit(request: Request, action: str, detail: str = ""):
+    db.add_audit(_actor(request), action, detail)
+
+
 def back(url: str = "/admin") -> RedirectResponse:
     return RedirectResponse(url, status_code=303)
 
@@ -715,6 +727,7 @@ def login_form(request: Request):
 def login(request: Request, password: str = Form(...)):
     if hmac.compare_digest(password.encode(), ADMIN_PASSWORD.encode()):
         request.session["admin"] = True
+        audit(request, "Logged in with the admin code")
         return back()
     return tmpl(request, "login.html", status_code=401, error="Wrong password")
 
@@ -787,6 +800,13 @@ def admin(request: Request):
                 db.get_setting("registration_default_printer_ids", "[]")
             ),
         },
+        quiet={
+            "enabled": db.get_setting("quiet_hours_enabled", "0") == "1",
+            "start": db.get_setting("quiet_start", "22:00"),
+            "end": db.get_setting("quiet_end", "07:00"),
+            "active_now": db.in_quiet_hours(),
+        },
+        audit_log=db.list_audit(200),
     )
 
 
@@ -868,6 +888,7 @@ def add_printer(request: Request, name: str = Form(...), ip: str = Form(...), se
     if grant_all:
         db.grant_printer_to_all(pid)
     manager.connect(pid)
+    audit(request, "Added a printer", f"{f['name']} ({f['ip']})")
     msg = f"Added {f['name']}."
     if not probe(f["ip"]):
         msg += f" Warning: couldn't reach {f['ip']}:8883 - check the IP and that LAN mode is on."
@@ -892,6 +913,7 @@ def edit_printer(request: Request, pid: int, name: str = Form(...), ip: str = Fo
         return back()
     db.update_printer(pid, enabled=int(bool(enabled)), **f)
     manager.connect(pid)
+    audit(request, "Edited a printer", f["name"])
     flash(request, f"Saved {f['name']}.")
     return back()
 
@@ -899,8 +921,10 @@ def edit_printer(request: Request, pid: int, name: str = Form(...), ip: str = Fo
 @app.post("/admin/printers/{pid}/delete")
 def delete_printer(request: Request, pid: int):
     require_admin(request)
+    p = db.get_printer(pid)
     manager.disconnect(pid)
     db.delete_printer(pid)
+    audit(request, "Deleted a printer", p["name"] if p else f"#{pid}")
     default_printers = json.loads(db.get_setting("registration_default_printer_ids", "[]"))
     message = "Printer removed."
     if pid in default_printers:
@@ -983,6 +1007,8 @@ def printer_action(request: Request, pid: int, action: str):
     except ConnectionError as e:
         flash(request, str(e), "error")
     else:
+        p = db.get_printer(pid)
+        audit(request, f"Sent {action} to a printer", p["name"] if p else f"#{pid}")
         flash(request, f"Sent {action}.")
     return back()
 
@@ -1003,6 +1029,8 @@ def admin_create_user(request: Request, display_name: str = Form(...), username:
         return back()
     uid = db.create_user(display_name, is_admin=bool(is_admin_flag))
     db.add_credential(uid, "password", username, auth.hash_password(password))
+    audit(request, "Created an account", f"{display_name} ({username})"
+          + (", admin" if is_admin_flag else ""))
     flash(request, f"Created account for {display_name}.")
     return back()
 
@@ -1169,6 +1197,7 @@ def admin_reset_password(request: Request, uid: int, password: str = Form(...)):
     if not cred:
         raise HTTPException(404)
     db.update_credential(cred["id"], secret=auth.hash_password(password))
+    audit(request, "Reset a password", u["display_name"])
     flash(request, f"Password reset for {u['display_name']}.")
     return back()
 
@@ -1182,9 +1211,11 @@ def admin_toggle_admin(request: Request, uid: int):
     if u["is_admin"]:
         # No last-admin check: the admin password always works as a backup.
         db.update_user(uid, is_admin=0)
+        audit(request, "Removed admin access", u["display_name"])
         flash(request, f"Removed admin access for {u['display_name']}.")
     else:
         db.update_user(uid, is_admin=1)
+        audit(request, "Granted admin access", u["display_name"])
         flash(request, f"Granted admin access to {u['display_name']}.")
     return back()
 
@@ -1196,6 +1227,7 @@ def admin_delete_user(request: Request, uid: int):
     if not u:
         raise HTTPException(404)
     db.delete_user(uid)
+    audit(request, "Deleted an account", u["display_name"])
     flash(request, f"Deleted {u['display_name']}.")
     return back()
 
@@ -1245,7 +1277,34 @@ def admin_save_settings(request: Request, require_login_to_print: str = Form("")
     db.set_setting("registration_default_can_print", "1" if registration_default_can_print else "0")
     db.set_setting("registration_default_printer_ids",
                    json.dumps(sorted(set(registration_default_printer_ids))))
+    audit(request, "Saved settings")
     flash(request, "Settings saved.")
+    return back()
+
+
+@app.post("/admin/quiet-hours")
+def admin_save_quiet_hours(request: Request, quiet_hours_enabled: str = Form(""),
+                           quiet_start: str = Form("22:00"), quiet_end: str = Form("07:00")):
+    require_admin(request)
+    if db._parse_hhmm(quiet_start) is None or db._parse_hhmm(quiet_end) is None:
+        flash(request, "Enter quiet-hours times as HH:MM (24-hour).", "error")
+        return back()
+    enabled = bool(quiet_hours_enabled)
+    db.set_setting("quiet_hours_enabled", "1" if enabled else "0")
+    db.set_setting("quiet_start", quiet_start)
+    db.set_setting("quiet_end", quiet_end)
+    audit(request, "Quiet hours " + ("enabled" if enabled else "disabled"),
+          f"{quiet_start}–{quiet_end}" if enabled else "")
+    flash(request, "Quiet hours saved." if enabled else "Quiet hours turned off.")
+    return back()
+
+
+@app.post("/admin/audit/clear")
+def admin_clear_audit(request: Request):
+    require_admin(request)
+    n = db.clear_audit()
+    audit(request, "Cleared the audit log", f"{n} entr{'y' if n == 1 else 'ies'} removed")
+    flash(request, f"Cleared {n} audit entr{'y' if n == 1 else 'ies'}.")
     return back()
 
 
@@ -1258,6 +1317,7 @@ def admin_save_github(request: Request, github_client_id: str = Form(""),
         db.set_setting("github_client_id", "")
         db.set_setting("github_client_secret", "")
         db.set_setting("github_required_org", "")
+        audit(request, "Turned off GitHub sign-in")
         flash(request, "GitHub sign-in turned off.")
         return back()
     client_id = github_client_id.strip()
@@ -1266,6 +1326,7 @@ def admin_save_github(request: Request, github_client_id: str = Form(""),
     # The secret field is left blank to keep the stored one; only overwrite when given.
     if github_client_secret.strip():
         db.set_setting("github_client_secret", github_client_secret.strip())
+    audit(request, "Saved GitHub sign-in settings")
     if client_id and not (db.get_setting("github_client_secret") or auth.GITHUB_CLIENT_SECRET):
         flash(request, "Saved the Client ID. Add the Client Secret to finish enabling GitHub sign-in.", "warn")
     else:
@@ -1315,6 +1376,7 @@ def admin_create_oauth(request: Request, name: str = Form(""), authorize_url: st
     taken = {p["slug"] for p in db.list_oauth_providers()}
     db.add_oauth_provider(slug=_slugify(name, taken), client_secret=client_secret.strip(),
                           enabled=1, **fields)
+    audit(request, "Added an OAuth provider", fields["name"])
     flash(request, f"Added OAuth provider '{fields['name']}'.")
     return back()
 
@@ -1340,6 +1402,7 @@ def admin_update_oauth(request: Request, pid: int, name: str = Form(""), authori
     if client_secret.strip():
         fields["client_secret"] = client_secret.strip()
     db.update_oauth_provider(pid, enabled=int(bool(enabled)), **fields)
+    audit(request, "Edited an OAuth provider", fields["name"])
     flash(request, f"Saved OAuth provider '{fields['name']}'.")
     return back()
 
@@ -1351,6 +1414,7 @@ def admin_delete_oauth(request: Request, pid: int):
     if not provider:
         raise HTTPException(404)
     db.delete_oauth_provider(pid)
+    audit(request, "Deleted an OAuth provider", provider["name"])
     flash(request, f"Deleted OAuth provider '{provider['name']}'.")
     return back()
 
@@ -1359,6 +1423,7 @@ def admin_delete_oauth(request: Request, pid: int):
 def clear_queue(request: Request):
     require_admin(request)
     n = db.clear_queue()
+    audit(request, "Cleared the queue", f"{n} job{'s' if n != 1 else ''}")
     flash(request, f"Removed {n} job{'s' if n != 1 else ''} from the queue.")
     return back()
 
@@ -1367,6 +1432,7 @@ def clear_queue(request: Request):
 def clear_history(request: Request):
     require_admin(request)
     n = db.clear_history()
+    audit(request, "Cleared print history", f"{n} job{'s' if n != 1 else ''}")
     flash(request, f"Deleted {n} finished job{'s' if n != 1 else ''}.")
     return back()
 
@@ -1391,6 +1457,7 @@ def job_action(request: Request, jid: int, action: str, target_printer: str = Fo
             flash(request, "Job is on a printer - stop it from the printer controls first.", "error")
         else:
             db.update_job(jid, status="cancelled", finished_at=time.time())
+            audit(request, "Cancelled a job", job["original_name"])
     elif action == "target":
         db.update_job(jid, target_printer=int(target_printer) if target_printer.isdigit() else None)
     elif action == "delete":
@@ -1398,6 +1465,7 @@ def job_action(request: Request, jid: int, action: str, target_printer: str = Fo
             flash(request, "Can't delete a job that is printing.", "error")
             return back()
         db.remove_job(job)
+        audit(request, "Deleted a job", job["original_name"])
     else:
         raise HTTPException(404)
     manager.poke()

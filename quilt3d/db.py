@@ -140,6 +140,16 @@ CREATE TABLE IF NOT EXISTS oauth_providers (
     enabled        INTEGER NOT NULL DEFAULT 1,
     created_at     REAL NOT NULL
 );
+
+-- A record of who did what in the admin panel.
+CREATE TABLE IF NOT EXISTS audit_log (
+    id      INTEGER PRIMARY KEY,
+    ts      REAL NOT NULL,
+    actor   TEXT NOT NULL DEFAULT '',
+    action  TEXT NOT NULL,
+    detail  TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS audit_log_ts ON audit_log(ts DESC);
 """
 
 # Columns added after the first release; added to existing databases on startup.
@@ -537,6 +547,47 @@ def get_setting(key: str, default: str = "") -> str:
 def set_setting(key: str, value: str):
     execute("INSERT INTO settings(key, value) VALUES (?,?)"
             " ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
+
+
+# ---- quiet hours ----------------------------------------------------------
+
+def _parse_hhmm(s: str) -> int | None:
+    """"HH:MM" -> minutes since midnight, or None if malformed."""
+    try:
+        h, m = (int(x) for x in s.split(":"))
+    except (ValueError, AttributeError):
+        return None
+    return h * 60 + m if 0 <= h < 24 and 0 <= m < 60 else None
+
+
+def in_quiet_hours(now: float | None = None) -> bool:
+    """Whether new prints should be held right now. Running prints are unaffected."""
+    if get_setting("quiet_hours_enabled", "0") != "1":
+        return False
+    start = _parse_hhmm(get_setting("quiet_start", "22:00"))
+    end = _parse_hhmm(get_setting("quiet_end", "07:00"))
+    if start is None or end is None or start == end:
+        return False
+    lt = time.localtime(now if now is not None else time.time())
+    mins = lt.tm_hour * 60 + lt.tm_min
+    return start <= mins < end if start < end else (mins >= start or mins < end)
+
+
+# ---- audit log ------------------------------------------------------------
+
+def add_audit(actor: str, action: str, detail: str = ""):
+    execute("INSERT INTO audit_log(ts, actor, action, detail) VALUES (?,?,?,?)",
+            (time.time(), actor, action, detail))
+
+
+def list_audit(limit: int = 200) -> list[dict]:
+    return query("SELECT * FROM audit_log ORDER BY ts DESC, id DESC LIMIT ?", (limit,))
+
+
+def clear_audit() -> int:
+    n = one("SELECT COUNT(*) AS n FROM audit_log")["n"]
+    execute("DELETE FROM audit_log")
+    return n
 
 
 # ---- oauth providers ------------------------------------------------------
