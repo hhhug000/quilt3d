@@ -362,7 +362,7 @@ class Manager:
                 if jid in self.cancelled:
                     raise _Cancelled()
                 rt["upload_progress"] = f
-            client.upload(UPLOAD_DIR / job["stored_name"], remote, progress=progress)
+            remote = client.upload(UPLOAD_DIR / job["stored_name"], remote, progress=progress)
             if jid in self.cancelled:
                 raise _Cancelled()
             client.start_print(remote, job["plate"], task_name(job), plan["use_ams"], plan["mapping"],

@@ -158,8 +158,8 @@ class BambuPrinter:
                     use_ams: bool = False, ams_mapping: list[int] | None = None,
                     model: str = ""):
         # A1/P1 take a path on the SD card. Newer printers (P2S, H2, X1E) refuse that with
-        # 05004002 "Unsupported file path or name" and want the FTP root instead.
-        url = (f"file:///sdcard/{remote_name}" if model in SDCARD_MODELS
+        # 05004002 "Unsupported file path or name" and want the FTP path instead.
+        url = (f"file:///sdcard/{remote_name}" if model in SDCARD_MODELS and "/" not in remote_name
                else f"ftp:///{remote_name}")
         self._publish({"print": {
             "command": "project_file",
@@ -186,8 +186,8 @@ class BambuPrinter:
     # ---- file transfer ----------------------------------------------------
 
     def upload(self, local: Path, remote_name: str,
-               progress: Callable[[float], None] | None = None):
-        upload_file(self.ip, self.access_code, local, remote_name, progress)
+               progress: Callable[[float], None] | None = None) -> str:
+        return upload_file(self.ip, self.access_code, local, remote_name, progress)
 
     def snapshot(self) -> dict:
         with self._lock:
@@ -270,8 +270,17 @@ def _ftp(ip: str, access_code: str, timeout: float = 30):
             ftp.close()
 
 
+# Folders to try, in order, when the printer won't save a file where we asked.
+_UPLOAD_DIRS = ("", "cache/", "sdcard/", "usb/", "model/")
+
+
 def upload_file(ip: str, access_code: str, local: Path, remote_name: str,
-                progress: Callable[[float], None] | None = None):
+                progress: Callable[[float], None] | None = None) -> str:
+    """Upload a job file and return the path it was saved under on the printer.
+
+    "553 Could not create file" means the printer won't save there: its storage is
+    full, or it wants files in another folder. Then we clear out our old uploads
+    and try the other folders before giving up."""
     total = local.stat().st_size or 1
     sent = 0
 
@@ -281,8 +290,51 @@ def upload_file(ip: str, access_code: str, local: Path, remote_name: str,
         if progress:
             progress(sent / total)
 
-    with _ftp(ip, access_code) as ftp, open(local, "rb") as fp:
-        ftp.storbinary(f"STOR {remote_name}", fp, callback=cb)
+    def store(ftp, path):
+        nonlocal sent
+        sent = 0
+        with open(local, "rb") as fp:
+            ftp.storbinary(f"STOR {path}", fp, callback=cb)
+
+    with _ftp(ip, access_code) as ftp:
+        try:
+            store(ftp, remote_name)
+            return remote_name
+        except ftplib.error_perm as e:
+            if not str(e).startswith("553"):
+                raise
+            log.warning("%s refused %s (%s); clearing old uploads and trying other folders",
+                        ip, remote_name, e)
+        removed = _remove_old_uploads(ftp, keep=remote_name)
+        for d in _UPLOAD_DIRS:
+            try:
+                store(ftp, d + remote_name)
+                log.info("%s accepted the upload as /%s (removed %d old files)",
+                         ip, d + remote_name, removed)
+                return d + remote_name
+            except ftplib.error_perm:  # 553 again, or 550 for a folder this model lacks
+                continue
+    raise RuntimeError("The printer won't save the file (553). Check its storage is "
+                       "inserted and not full, or delete old files from it.")
+
+
+def _remove_old_uploads(ftp, keep: str) -> int:
+    """Delete files quilt3d uploaded earlier, to free space on the printer."""
+    removed = 0
+    for d in _UPLOAD_DIRS:
+        try:
+            names = ftp.nlst("/" + d)
+        except (OSError, ftplib.Error, EOFError):
+            continue
+        for n in names:
+            base = n.rsplit("/", 1)[-1]
+            if base.startswith("quilt3d_") and base.endswith(".3mf") and base != keep:
+                try:
+                    ftp.delete(f"{d}{base}")
+                    removed += 1
+                except (OSError, ftplib.Error, EOFError):
+                    pass
+    return removed
 
 
 # A1 mini, A1, P1P, P1S: these start prints from file:///sdcard/.
