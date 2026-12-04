@@ -25,9 +25,11 @@
          title="{{ user.display_name if user else 'Account · log in' }}">
         {% if user %}{{ user.display_name[0]|upper }}{% else %}<span class="material-symbols-rounded">person</span>{% endif %}
       </a>
+      {% if request.session.get('admin') or (user and user.is_admin) %}
       <a href="/admin" class="drawer-item {% if request.url.path.startswith('/admin') %}here{% endif %}" title="Admin">
         <span class="material-symbols-rounded">settings</span>
       </a>
+      {% endif %}
     </div>
     <div class="drawer-foot">
       {% if user %}
