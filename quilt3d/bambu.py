@@ -155,11 +155,16 @@ class BambuPrinter:
         self._publish({"print": {"command": "clean_print_error", "subtask_id": "", "print_error": code}})
 
     def start_print(self, remote_name: str, plate: int, task_name: str,
-                    use_ams: bool = False, ams_mapping: list[int] | None = None):
+                    use_ams: bool = False, ams_mapping: list[int] | None = None,
+                    model: str = ""):
+        # A1/P1 take a path on the SD card. Newer printers (P2S, H2, X1E) refuse that with
+        # 05004002 "Unsupported file path or name" and want the FTP root instead.
+        url = (f"file:///sdcard/{remote_name}" if model in SDCARD_MODELS
+               else f"ftp:///{remote_name}")
         self._publish({"print": {
             "command": "project_file",
             "param": f"Metadata/plate_{plate}.gcode",
-            "url": f"file:///sdcard/{remote_name}",
+            "url": url,
             "subtask_name": task_name,
             "file": remote_name,
             "project_id": "0",
@@ -279,6 +284,9 @@ def upload_file(ip: str, access_code: str, local: Path, remote_name: str,
     with _ftp(ip, access_code) as ftp, open(local, "rb") as fp:
         ftp.storbinary(f"STOR {remote_name}", fp, callback=cb)
 
+
+# A1 mini, A1, P1P, P1S: these start prints from file:///sdcard/.
+SDCARD_MODELS = {"N1", "N2S", "C11", "C12"}
 
 # Where Bambu Studio and friends leave job files, depending on model and firmware.
 _JOB_DIRS = ("/", "/cache", "/sdcard", "/model")
