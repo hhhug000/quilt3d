@@ -13,6 +13,7 @@ from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFil
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from itsdangerous import BadData, URLSafeTimedSerializer
 from starlette.middleware.sessions import SessionMiddleware
 
 from . import auth, db, limits, threemf
@@ -37,6 +38,14 @@ app.add_middleware(SessionMiddleware, secret_key=SECRET_KEY, session_cookie="qui
                    same_site="strict", max_age=7 * 24 * 3600)
 app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 templates = Jinja2Templates(directory=HERE / "templates")
+
+# The session cookie is SameSite=strict, so it isn't sent when GitHub redirects the browser
+# back to our callback. This separate signed, short-lived Lax cookie carries the OAuth
+# transaction (state, what we're doing, and which account to link to) across that hop.
+_oauth = URLSafeTimedSerializer(SECRET_KEY, salt="github-oauth")
+OAUTH_COOKIE = "quilt3d_gh"
+OAUTH_PATH = "/auth/github"
+OAUTH_MAX_AGE = 600
 
 
 def _when(ts: float | None) -> str:
@@ -63,8 +72,10 @@ def is_admin(request: Request) -> bool:
 
 
 def tmpl(request: Request, name: str, status_code: int = 200, **ctx):
-    return templates.TemplateResponse(request, name, {"user": current_user(request), **ctx},
-                                      status_code=status_code)
+    return templates.TemplateResponse(
+        request, name,
+        {"user": current_user(request), "github_enabled": auth.github_enabled(), **ctx},
+        status_code=status_code)
 
 
 def require_admin(request: Request):
@@ -291,9 +302,13 @@ def api_cancel(request: Request, jid: int, body: dict = Body(default={})):
         raise HTTPException(404, "No such job")
     user = current_user(request)
     token = str(body.get("token") or "")
+    # A stored edit token only proves ownership of an anonymous upload. Jobs tied to an
+    # account are owned by that account, so a shared browser's leftover token can't be used
+    # to cancel someone else's print when "users can cancel only their own prints" is on.
     owns_job = bool(
         (user and job["user_id"] == user["id"])
-        or (token and job["edit_token"] and hmac.compare_digest(token, job["edit_token"]))
+        or (not job["user_id"] and token and job["edit_token"]
+            and hmac.compare_digest(token, job["edit_token"]))
     )
     allow_cancel_any = bool(user and db.get_setting("users_cancel_own_only", "1") != "1")
     if not is_admin(request) and not owns_job and not allow_cancel_any:
@@ -417,9 +432,14 @@ def account(request: Request):
         "favourite": printer_names.get(fav) if fav else None,
         "member_since": user["created_at"],
     }
-    username = next((c["provider_uid"] for c in db.get_user_credentials(user["id"]) if c["provider"] == "password"), "")
+    creds = db.get_user_credentials(user["id"])
+    username = next((c["provider_uid"] for c in creds if c["provider"] == "password"), "")
+    github = next((c for c in creds if c["provider"] == "github"), None)
     return tmpl(request, "account.html", stats=stats, recent=jobs[:12], printer_names=printer_names,
-                limits=limits.summary(user["id"]), username=username, admin=is_admin(request))
+                limits=limits.summary(user["id"]), username=username, admin=is_admin(request),
+                github_login=github["secret"] if github else None,
+                can_disconnect_github=len(creds) > 1,
+                flash=request.session.pop("flash", None))
 
 
 @app.get("/register")
@@ -461,6 +481,117 @@ def user_register(request: Request, display_name: str = Form(...), username: str
 def user_logout(request: Request):
     request.session.pop("user_id", None)
     return RedirectResponse("/", status_code=303)
+
+
+# ---- GitHub sign-in -------------------------------------------------------
+
+@app.get("/auth/github/start")
+def github_start(request: Request, action: str = "login", next: str = "/"):
+    """Kick off the OAuth dance. action=login signs in or registers; action=link attaches
+    GitHub to the account you're already signed in as."""
+    if not auth.github_enabled():
+        raise HTTPException(404)
+    user = current_user(request)
+    if action == "link" and not user:
+        return RedirectResponse("/login", status_code=303)
+    state = secrets.token_urlsafe(16)
+    redirect_uri = str(request.url_for("github_callback"))
+    ticket = _oauth.dumps({
+        "state": state,
+        "action": "link" if action == "link" else "login",
+        "next": _safe_next(next),
+        "uid": user["id"] if user else None,
+        "redirect_uri": redirect_uri,
+    })
+    resp = RedirectResponse(auth.github_authorize_url(state, redirect_uri), status_code=303)
+    resp.set_cookie(OAUTH_COOKIE, ticket, max_age=OAUTH_MAX_AGE, httponly=True, samesite="lax",
+                    secure=request.url.scheme == "https", path=OAUTH_PATH)
+    return resp
+
+
+@app.get("/auth/github/callback", name="github_callback")
+def github_callback(request: Request, code: str = "", state: str = "", error: str = ""):
+    if not auth.github_enabled():
+        raise HTTPException(404)
+
+    def finish(resp: Response) -> Response:
+        resp.delete_cookie(OAUTH_COOKIE, path=OAUTH_PATH)
+        return resp
+
+    def bail(msg: str) -> Response:
+        return finish(tmpl(request, "user_login.html", status_code=400, error=msg,
+                           registration_enabled=db.get_setting("self_registration_enabled", "0") == "1"))
+
+    ticket = request.cookies.get(OAUTH_COOKIE)
+    if error or not code or not ticket:
+        return bail("GitHub sign-in was cancelled. Please try again.")
+    try:
+        ctx = _oauth.loads(ticket, max_age=OAUTH_MAX_AGE)
+    except BadData:
+        return bail("GitHub sign-in expired or couldn't be verified. Please try again.")
+    if not state or not hmac.compare_digest(state, ctx.get("state", "")):
+        return bail("GitHub sign-in couldn't be verified. Please try again.")
+
+    try:
+        account = auth.github_fetch_account(code, ctx["redirect_uri"])
+    except Exception:
+        log.exception("GitHub OAuth token/user request failed")
+        return bail("Couldn't reach GitHub just now. Please try again.")
+    if not account:
+        return bail("GitHub didn't grant access. Please try again.")
+
+    existing = db.get_credential("github", account["id"])
+
+    # Attaching GitHub to the account you're already signed in as.
+    if ctx.get("action") == "link":
+        user = db.get_user(ctx.get("uid")) if ctx.get("uid") else None
+        if not user:
+            return bail("Your session expired. Log in and try connecting GitHub again.")
+        if existing and existing["user_id"] != user["id"]:
+            flash(request, f"That GitHub account (@{account['login']}) is already linked to another account.", "error")
+        elif existing:
+            flash(request, "That GitHub account is already connected.")
+        else:
+            db.add_credential(user["id"], "github", account["id"], account["login"])
+            flash(request, f"Connected GitHub account @{account['login']}.")
+        request.session["user_id"] = user["id"]
+        return finish(RedirectResponse("/account", status_code=303))
+
+    # Signing in. A known GitHub account logs straight in.
+    if existing:
+        if account["login"] and existing["secret"] != account["login"]:
+            db.update_credential(existing["id"], secret=account["login"])  # keep display name fresh
+        request.session["user_id"] = existing["user_id"]
+        return finish(RedirectResponse(ctx.get("next", "/"), status_code=303))
+
+    # Unknown GitHub account: register, if sign-ups are open.
+    if db.get_setting("self_registration_enabled", "0") != "1":
+        return bail("This GitHub account isn't linked to anyone yet, and sign-ups are closed. "
+                    "Ask an admin to create your account, then connect GitHub from your account page.")
+    can_print = db.get_setting("registration_default_can_print", "0") == "1"
+    uid = db.create_user(account["name"], can_print=can_print)
+    db.add_credential(uid, "github", account["id"], account["login"])
+    db.set_user_printer_access(uid, json.loads(db.get_setting("registration_default_printer_ids", "[]")))
+    request.session["user_id"] = uid
+    return finish(RedirectResponse("/account", status_code=303))
+
+
+@app.post("/account/github/disconnect")
+def github_disconnect(request: Request):
+    user = current_user(request)
+    if not user:
+        raise HTTPException(303, headers={"Location": "/login"})
+    creds = db.get_user_credentials(user["id"])
+    github = next((c for c in creds if c["provider"] == "github"), None)
+    if not github:
+        flash(request, "No GitHub account is connected.", "error")
+    elif len(creds) == 1:
+        # It's their only way in — don't lock them out.
+        flash(request, "Set a password before disconnecting GitHub, or you'd be locked out.", "error")
+    else:
+        db.remove_credential(github["id"])
+        flash(request, "Disconnected your GitHub account.")
+    return RedirectResponse("/account", status_code=303)
 
 
 @app.get("/admin/login")
@@ -506,6 +637,8 @@ def admin(request: Request):
         spool_slots[p["id"]] = slots
     pw_usernames = {c["user_id"]: c["provider_uid"]
                     for c in db.query("SELECT user_id, provider_uid FROM credentials WHERE provider='password'")}
+    gh_logins = {c["user_id"]: c["secret"]
+                 for c in db.query("SELECT user_id, secret FROM credentials WHERE provider='github'")}
     return tmpl(request, "admin.html",
         printers=printers,
         views=views,
@@ -520,6 +653,7 @@ def admin(request: Request):
         groups=groups,
         group_member_counts=db.group_member_counts(),
         pw_usernames=pw_usernames,
+        gh_logins=gh_logins,
         user_printer_access=db.list_user_printer_access(),
         settings={
             "require_login_to_print": db.get_setting("require_login_to_print", "0") == "1",

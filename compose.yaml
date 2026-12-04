@@ -7,5 +7,8 @@ services:
       - "8000:8000"
     environment:
       QUILT_ADMIN_PASSWORD: change-me
+      # Optional GitHub sign-in (OAuth app callback: <your-url>/auth/github/callback)
+      # QUILT_GITHUB_CLIENT_ID: ""
+      # QUILT_GITHUB_CLIENT_SECRET: ""
     volumes:
       - ./data:/data

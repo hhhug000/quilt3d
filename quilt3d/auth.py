@@ -2,9 +2,14 @@
 Adding a new provider (GitHub, magic link, etc.) means: a new function here, new routes in
 app.py, and new rows in the credentials table — nothing else changes."""
 
+import json
+import urllib.parse
+import urllib.request
+
 import bcrypt
 
 from . import db
+from .config import GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET
 
 
 def hash_password(password: str) -> str:
@@ -23,3 +28,63 @@ def authenticate_password(username: str, password: str) -> dict | None:
     if not verify_password(password, cred["secret"]):
         return None
     return db.get_user(cred["user_id"])
+
+
+# ---- GitHub OAuth ---------------------------------------------------------
+# Accounts are keyed on the numeric GitHub account id (never the login name, which a user can
+# change), stored as credentials(provider="github", provider_uid=<id>). The login name is kept
+# in `secret` only for display.
+
+_GITHUB_AUTHORIZE = "https://github.com/login/oauth/authorize"
+_GITHUB_TOKEN = "https://github.com/login/oauth/access_token"
+_GITHUB_USER = "https://api.github.com/user"
+
+
+def github_enabled() -> bool:
+    return bool(GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET)
+
+
+def github_authorize_url(state: str, redirect_uri: str) -> str:
+    return _GITHUB_AUTHORIZE + "?" + urllib.parse.urlencode({
+        "client_id": GITHUB_CLIENT_ID,
+        "redirect_uri": redirect_uri,
+        "scope": "read:user",
+        "state": state,
+    })
+
+
+def _post_json(url: str, data: dict) -> dict:
+    req = urllib.request.Request(
+        url, data=urllib.parse.urlencode(data).encode(),
+        headers={"Accept": "application/json", "User-Agent": "quilt3d"},
+    )
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        return json.load(resp)
+
+
+def _get_json(url: str, token: str) -> dict:
+    req = urllib.request.Request(url, headers={
+        "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {token}",
+        "User-Agent": "quilt3d",
+    })
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        return json.load(resp)
+
+
+def github_fetch_account(code: str, redirect_uri: str) -> dict | None:
+    """Exchange an OAuth code for the GitHub account. Returns {id, login, name} or None.
+    Raises on network errors so the caller can tell "GitHub said no" from "GitHub unreachable"."""
+    token = _post_json(_GITHUB_TOKEN, {
+        "client_id": GITHUB_CLIENT_ID,
+        "client_secret": GITHUB_CLIENT_SECRET,
+        "code": code,
+        "redirect_uri": redirect_uri,
+    }).get("access_token")
+    if not token:
+        return None
+    me = _get_json(_GITHUB_USER, token)
+    if not me.get("id"):
+        return None
+    return {"id": str(me["id"]), "login": me.get("login") or "",
+            "name": me.get("name") or me.get("login") or "GitHub user"}

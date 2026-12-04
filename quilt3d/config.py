@@ -30,6 +30,11 @@ def _secret_key() -> str:
 
 SECRET_KEY = _secret_key()
 
+# GitHub sign-in is optional: set both to enable it (OAuth app at github.com/settings/developers,
+# callback URL "<your-url>/auth/github/callback").
+GITHUB_CLIENT_ID = os.environ.get("QUILT_GITHUB_CLIENT_ID", "").strip()
+GITHUB_CLIENT_SECRET = os.environ.get("QUILT_GITHUB_CLIENT_SECRET", "").strip()
+
 ADMIN_PASSWORD = os.environ.get("QUILT_ADMIN_PASSWORD") or ""
 if not ADMIN_PASSWORD:
     ADMIN_PASSWORD = secrets.token_urlsafe(9)

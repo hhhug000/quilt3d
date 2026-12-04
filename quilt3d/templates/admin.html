@@ -475,7 +475,7 @@
           <span class="user-avatar">{{ u.display_name[0]|upper }}</span>
           <span>{{ u.display_name }}</span>
         </td>
-        <td>{{ pw_usernames.get(u.id, "—") }}</td>
+        <td>{{ pw_usernames.get(u.id, "—") }}{% if gh_logins.get(u.id) is not none %}<br><span class="muted small">GitHub: @{{ gh_logins.get(u.id) or "linked" }}</span>{% endif %}</td>
         <td><span class="chip {{ 'admin-role' if u.is_admin else 'ghost' }}">{{ "Admin" if u.is_admin else "User" }}</span></td>
         <td><span class="chip {{ 'ok' if u.can_print else 'warn' }}">{{ "Allowed" if u.can_print else "Revoked" }}</span></td>
         <td>{{ user_group_ids.get(u.id, [])|length }}</td>

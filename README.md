@@ -79,8 +79,19 @@ Then open http://localhost:8000. The admin page is at `/admin`.
 | `QUILT_DATA_DIR` | `./data` | Database, uploads, previews |
 | `QUILT_MAX_UPLOAD_MB` | `512` | Largest file people can upload |
 | `QUILT_HOST` / `QUILT_PORT` | `0.0.0.0` / `8000` | Where the web page is served |
+| `QUILT_GITHUB_CLIENT_ID` / `QUILT_GITHUB_CLIENT_SECRET` | unset | Enable GitHub sign-in (see below) |
 
 </details>
+
+### GitHub sign-in (optional)
+
+Set `QUILT_GITHUB_CLIENT_ID` and `QUILT_GITHUB_CLIENT_SECRET` to let people sign in with
+GitHub. Create an OAuth app at **github.com/settings/developers** with the callback URL
+`<your-url>/auth/github/callback`.
+
+Accounts are tied to the GitHub account id (not the email or login name, so renaming on
+GitHub is fine). People can connect GitHub to an existing account from their account page, or,
+when self-registration is on, create a new account straight from the login screen.
 
 ## User accounts and print limits
 
