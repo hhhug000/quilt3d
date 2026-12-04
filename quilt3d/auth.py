@@ -34,19 +34,30 @@ def authenticate_password(username: str, password: str) -> dict | None:
 # Accounts are keyed on the numeric GitHub account id (never the login name, which a user can
 # change), stored as credentials(provider="github", provider_uid=<id>). The login name is kept
 # in `secret` only for display.
+#
+# The client id/secret are set from the admin panel (settings table). The QUILT_GITHUB_*
+# environment variables, if set, act as a fallback so existing deployments keep working.
 
 _GITHUB_AUTHORIZE = "https://github.com/login/oauth/authorize"
 _GITHUB_TOKEN = "https://github.com/login/oauth/access_token"
 _GITHUB_USER = "https://api.github.com/user"
 
 
+def github_credentials() -> tuple[str, str]:
+    """(client_id, client_secret) from admin settings, falling back to env vars."""
+    return (db.get_setting("github_client_id") or GITHUB_CLIENT_ID,
+            db.get_setting("github_client_secret") or GITHUB_CLIENT_SECRET)
+
+
 def github_enabled() -> bool:
-    return bool(GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET)
+    client_id, client_secret = github_credentials()
+    return bool(client_id and client_secret)
 
 
 def github_authorize_url(state: str, redirect_uri: str) -> str:
+    client_id, _ = github_credentials()
     return _GITHUB_AUTHORIZE + "?" + urllib.parse.urlencode({
-        "client_id": GITHUB_CLIENT_ID,
+        "client_id": client_id,
         "redirect_uri": redirect_uri,
         "scope": "read:user",
         "state": state,
@@ -75,9 +86,10 @@ def _get_json(url: str, token: str) -> dict:
 def github_fetch_account(code: str, redirect_uri: str) -> dict | None:
     """Exchange an OAuth code for the GitHub account. Returns {id, login, name} or None.
     Raises on network errors so the caller can tell "GitHub said no" from "GitHub unreachable"."""
+    client_id, client_secret = github_credentials()
     token = _post_json(_GITHUB_TOKEN, {
-        "client_id": GITHUB_CLIENT_ID,
-        "client_secret": GITHUB_CLIENT_SECRET,
+        "client_id": client_id,
+        "client_secret": client_secret,
         "code": code,
         "redirect_uri": redirect_uri,
     }).get("access_token")

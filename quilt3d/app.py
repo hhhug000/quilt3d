@@ -654,6 +654,12 @@ def admin(request: Request):
         group_member_counts=db.group_member_counts(),
         pw_usernames=pw_usernames,
         gh_logins=gh_logins,
+        github={
+            "client_id": db.get_setting("github_client_id") or "",
+            "secret_set": bool(db.get_setting("github_client_secret") or auth.GITHUB_CLIENT_SECRET),
+            "from_env": bool(auth.GITHUB_CLIENT_ID or auth.GITHUB_CLIENT_SECRET),
+            "callback_url": str(request.url_for("github_callback")),
+        },
         user_printer_access=db.list_user_printer_access(),
         settings={
             "require_login_to_print": db.get_setting("require_login_to_print", "0") == "1",
@@ -1124,6 +1130,27 @@ def admin_save_settings(request: Request, require_login_to_print: str = Form("")
     db.set_setting("registration_default_printer_ids",
                    json.dumps(sorted(set(registration_default_printer_ids))))
     flash(request, "Settings saved.")
+    return back()
+
+
+@app.post("/admin/github")
+def admin_save_github(request: Request, github_client_id: str = Form(""),
+                      github_client_secret: str = Form(""), clear: str = Form("")):
+    require_admin(request)
+    if clear:
+        db.set_setting("github_client_id", "")
+        db.set_setting("github_client_secret", "")
+        flash(request, "GitHub sign-in turned off.")
+        return back()
+    client_id = github_client_id.strip()
+    db.set_setting("github_client_id", client_id)
+    # The secret field is left blank to keep the stored one; only overwrite when given.
+    if github_client_secret.strip():
+        db.set_setting("github_client_secret", github_client_secret.strip())
+    if client_id and not (db.get_setting("github_client_secret") or auth.GITHUB_CLIENT_SECRET):
+        flash(request, "Saved the Client ID. Add the Client Secret to finish enabling GitHub sign-in.", "warn")
+    else:
+        flash(request, "GitHub sign-in settings saved.")
     return back()
 
 

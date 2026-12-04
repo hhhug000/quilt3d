@@ -79,19 +79,26 @@ Then open http://localhost:8000. The admin page is at `/admin`.
 | `QUILT_DATA_DIR` | `./data` | Database, uploads, previews |
 | `QUILT_MAX_UPLOAD_MB` | `512` | Largest file people can upload |
 | `QUILT_HOST` / `QUILT_PORT` | `0.0.0.0` / `8000` | Where the web page is served |
-| `QUILT_GITHUB_CLIENT_ID` / `QUILT_GITHUB_CLIENT_SECRET` | unset | Enable GitHub sign-in (see below) |
+| `QUILT_GITHUB_CLIENT_ID` / `QUILT_GITHUB_CLIENT_SECRET` | unset | Optional fallback for GitHub sign-in; normally set in the admin panel |
 
 </details>
 
 ### GitHub sign-in (optional)
 
-Set `QUILT_GITHUB_CLIENT_ID` and `QUILT_GITHUB_CLIENT_SECRET` to let people sign in with
-GitHub. Create an OAuth app at **github.com/settings/developers** with the callback URL
-`<your-url>/auth/github/callback`.
+Set this up entirely from **Admin → Settings → GitHub sign-in** — no environment variables or
+restart needed:
+
+1. At **github.com/settings/developers**, create an **OAuth App**.
+2. Set its **Authorization callback URL** to the one shown on that admin card
+   (`<your-url>/auth/github/callback`).
+3. Paste the **Client ID** and a generated **Client secret** and save.
 
 Accounts are tied to the GitHub account id (not the email or login name, so renaming on
 GitHub is fine). People can connect GitHub to an existing account from their account page, or,
 when self-registration is on, create a new account straight from the login screen.
+
+(The `QUILT_GITHUB_CLIENT_ID` / `QUILT_GITHUB_CLIENT_SECRET` environment variables still work as
+a fallback for existing deployments; anything saved in the admin panel takes priority.)
 
 ## User accounts and print limits
 

@@ -165,6 +165,44 @@
     </form>
   </div>
 
+  <div class="panel">
+    <form method="post" action="/admin/github" class="admin-settings-form">
+      <div class="admin-card-title">
+        <span class="material-symbols-rounded">deployed_code</span>
+        <div><h3>GitHub sign-in</h3>
+          <p>Let people log in and register with GitHub. Accounts are tied to the GitHub account, not an email or username.</p></div>
+        {% if github_enabled %}<span class="chip ok">On</span>{% else %}<span class="chip ghost">Off</span>{% endif %}
+      </div>
+      <div class="admin-setting-options">
+        <ol class="hint github-steps">
+          <li>At <b>github.com/settings/developers</b>, create an <b>OAuth App</b> (New OAuth App).</li>
+          <li>Set <b>Authorization callback URL</b> to:
+            <code class="copyable">{{ github.callback_url }}</code></li>
+          <li>Paste the <b>Client ID</b> and a generated <b>Client secret</b> below and save.</li>
+        </ol>
+        <label class="field"><span>Client ID</span>
+          <input type="text" name="github_client_id" value="{{ github.client_id }}"
+                 autocomplete="off" placeholder="Iv1.abc123…">
+        </label>
+        <label class="field"><span>Client secret</span>
+          <input type="password" name="github_client_secret" autocomplete="off"
+                 placeholder="{{ 'Leave blank to keep the current secret' if github.secret_set else 'Paste the client secret' }}">
+          {% if github.secret_set %}<small class="muted">A secret is already saved. Leave blank to keep it.</small>{% endif %}
+        </label>
+        {% if github.from_env %}<p class="hint">A value is also set via environment variable; anything saved here takes priority.</p>{% endif %}
+      </div>
+      <div class="admin-settings-footer">
+        <p class="muted small">New GitHub users get an account only when self-registration is on above.</p>
+        <span class="grow"></span>
+        {% if github_enabled %}
+        <button class="btn link danger" name="clear" value="1"
+                onclick="return confirm('Turn off GitHub sign-in? People won\'t be able to log in with GitHub until you re-enable it.')">Turn off</button>
+        {% endif %}
+        <button class="btn primary">Save GitHub settings</button>
+      </div>
+    </form>
+  </div>
+
   <div class="panel admin-accounts">
     <div class="admin-card-title">
       <span class="material-symbols-rounded">admin_panel_settings</span>
