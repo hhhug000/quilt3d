@@ -363,7 +363,8 @@ class Manager:
             client.upload(UPLOAD_DIR / job["stored_name"], remote, progress=progress)
             if jid in self.cancelled:
                 raise _Cancelled()
-            client.start_print(remote, job["plate"], task_name(job), plan["use_ams"], plan["mapping"])
+            client.start_print(remote, job["plate"], task_name(job), plan["use_ams"], plan["mapping"],
+                               model=p.get("model") or "")
             db.update_job(jid, status="printing", started_at=time.time(), slot_usage=json.dumps(slot_usage(job, plan)))
             rt["seen_active"] = False
             self.attempts.pop(jid, None)
