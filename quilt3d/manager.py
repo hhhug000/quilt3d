@@ -352,7 +352,9 @@ class Manager:
     def _dispatch(self, p: dict, job: dict, plan: dict, client: BambuPrinter):
         pid, jid = p["id"], job["id"]
         rt = self.runtime[pid]
-        remote = f"quilt3d_{jid}.gcode.3mf"
+        # A fresh name each attempt: after a failed start the printer can keep the old
+        # file locked, and overwriting it fails with "553 Could not create file".
+        remote = f"quilt3d_{jid}_{int(time.time())}.gcode.3mf"
         try:
             rt["upload_progress"] = 0.0
             log.info("uploading job %s to %s", jid, p["name"])
