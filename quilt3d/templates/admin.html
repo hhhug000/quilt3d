@@ -85,7 +85,7 @@
 {%- endmacro %}
 {% block content %}
 
-<div class="page-head">
+<div class="page-head admin-page-head">
   <span class="eyebrow">Management</span>
   <h1>Admin</h1>
   <p>Manage printers and the print queue</p>
@@ -93,19 +93,20 @@
 
 {% if flash %}<p class="flash {{ flash.kind }}">{{ flash.msg }}</p>{% endif %}
 
-<section style="margin-top:0">
+<section class="admin-page-section admin-settings-page">
   <div class="head">
     <span class="material-symbols-rounded">tune</span>
     <h2>Settings</h2>
   </div>
-  <div class="panel">
-    <form method="post" action="/admin/settings" class="admin-settings-form">
-      <div class="admin-settings-grid">
-        <section class="admin-settings-card">
-          <div class="admin-card-title">
-            <span class="material-symbols-rounded">shield_person</span>
-            <div><h3>Access and cancellations</h3><p>Control who can add and manage prints.</p></div>
-          </div>
+  <div class="admin-settings-list">
+    <details class="panel admin-setting-section" open>
+      <summary class="admin-setting-summary">
+        <span class="material-symbols-rounded">shield_person</span>
+        <div class="admin-setting-summary-copy"><h3>Access and cancellations</h3><p>Control who can add and manage prints.</p></div>
+      </summary>
+      <div class="admin-setting-body">
+        <form method="post" action="/admin/settings" class="admin-settings-form">
+          <input type="hidden" name="settings_section" value="access">
           <div class="admin-setting-options">
             <label class="check">
               <input type="checkbox" name="require_login_to_print" value="1" {% if settings.require_login_to_print %}checked{% endif %}>
@@ -125,13 +126,22 @@
             </label>
             <p class="hint">Progress uses the printer's completion percentage; elapsed time runs from print start to cancellation. Excluded cancellations consume no print, hour, or gram allowance.</p>
           </div>
-        </section>
-
-        <section class="admin-settings-card">
-          <div class="admin-card-title">
-            <span class="material-symbols-rounded">person_add</span>
-            <div><h3>Self-registration defaults</h3><p>Choose the starting permissions for new accounts.</p></div>
+          <div class="admin-settings-footer">
+            <p class="muted small">These options apply globally to all users.</p>
+            <button class="btn primary">Save access settings</button>
           </div>
+        </form>
+      </div>
+    </details>
+
+    <details class="panel admin-setting-section">
+      <summary class="admin-setting-summary">
+        <span class="material-symbols-rounded">person_add</span>
+        <div class="admin-setting-summary-copy"><h3>Self-registration defaults</h3><p>Choose the starting permissions for new accounts.</p></div>
+      </summary>
+      <div class="admin-setting-body">
+        <form method="post" action="/admin/settings" class="admin-settings-form">
+          <input type="hidden" name="settings_section" value="registration">
           <div class="admin-setting-options">
             <label class="check">
               <input type="checkbox" name="self_registration_enabled" value="1" {% if settings.self_registration_enabled %}checked{% endif %}>
@@ -156,96 +166,98 @@
               {% endfor %}
             </div>
           </div>
-        </section>
+          <div class="admin-settings-footer">
+            <p class="muted small">Signup defaults affect new accounts only.</p>
+            <button class="btn primary">Save signup defaults</button>
+          </div>
+        </form>
       </div>
-      <div class="admin-settings-footer">
-        <p class="muted small">Signup defaults affect new accounts; the other options apply globally.</p>
-        <button class="btn primary">Save settings</button>
-      </div>
-    </form>
-  </div>
+    </details>
 
-  <div class="panel">
-    <form method="post" action="/admin/orca" enctype="multipart/form-data" class="admin-settings-form">
-      <div class="admin-card-title">
+    <details class="panel admin-setting-section">
+      <summary class="admin-setting-summary">
         <span class="material-symbols-rounded">view_in_ar</span>
-        <div><h3>OrcaSlicer</h3>
+        <div class="admin-setting-summary-copy"><h3>OrcaSlicer</h3>
           <p>Configure the headless slicer and the printer, process, and material profiles available on the upload page.</p></div>
         <span class="chip {{ 'ok' if orca.status.startswith('Ready') else 'ghost' }}">{{ orca.status }}</span>
+      </summary>
+      <div class="admin-setting-body">
+        <form method="post" action="/admin/orca" enctype="multipart/form-data" class="admin-settings-form">
+          <div class="admin-setting-options">
+            <label class="field"><span>OrcaSlicer executable path or command</span>
+              <input type="text" name="slicer_executable" value="{{ orca.executable_override }}"
+                   autocomplete="off" placeholder="Blank uses QUILT_ORCA_SLICER">
+              <small class="muted">Server-side path, for example /opt/orcaslicer/AppRun. Current environment default: {{ orca.executable_default or 'not set' }}. Blank clears the dashboard override.</small>
+            </label>
+            <label class="field"><span>Profile directory</span>
+              <input type="text" name="profile_directory" value="{{ orca.profiles_dir_override }}"
+                   autocomplete="off" placeholder="{{ orca.profiles_dir_default }}">
+              <small class="muted">Absolute server path. Blank uses the environment default: {{ orca.profiles_dir_default }}. Keep this directory on durable storage.</small>
+            </label>
+            <label class="field"><span>profiles.json manifest</span>
+              <textarea name="profiles_manifest" rows="14" spellcheck="false" required>{{ orca.manifest }}</textarea>
+              <small class="muted">Each profile maps an ID and printer model to relative machine, process, and filament JSON filenames.</small>
+            </label>
+            <label class="field"><span>Upload Orca profile JSON files</span>
+              <input type="file" name="profile_files" accept=".json,application/json" multiple>
+              <small class="muted">Files are validated as JSON objects and saved in the profile directory root. Maximum 5 MB each, 20 MB total.</small>
+            </label>
+            <div>
+              <span class="muted small">JSON files in the profile directory</span>
+              <p class="hint">{{ orca.profile_files|join(', ') if orca.profile_files else 'No profile JSON files found.' }}</p>
+            </div>
+          </div>
+          <div class="admin-settings-footer">
+            <p class="muted small">Changes affect new slice requests. Existing queued jobs keep their sliced files.</p>
+            <button class="btn primary">Save OrcaSlicer configuration</button>
+          </div>
+        </form>
       </div>
-      <div class="admin-setting-options">
-        <label class="field"><span>OrcaSlicer executable path or command</span>
-          <input type="text" name="slicer_executable" value="{{ orca.executable_override }}"
-                 autocomplete="off" placeholder="Blank uses QUILT_ORCA_SLICER">
-          <small class="muted">Server-side path, for example /opt/orcaslicer/AppRun. Current environment default: {{ orca.executable_default or 'not set' }}. Blank clears the dashboard override.</small>
-        </label>
-        <label class="field"><span>Profile directory</span>
-          <input type="text" name="profile_directory" value="{{ orca.profiles_dir_override }}"
-                 autocomplete="off" placeholder="{{ orca.profiles_dir_default }}">
-          <small class="muted">Absolute server path. Blank uses the environment default: {{ orca.profiles_dir_default }}. Keep this directory on durable storage.</small>
-        </label>
-        <label class="field"><span>profiles.json manifest</span>
-          <textarea name="profiles_manifest" rows="14" spellcheck="false" required>{{ orca.manifest }}</textarea>
-          <small class="muted">Each profile maps an ID and printer model to relative machine, process, and filament JSON filenames.</small>
-        </label>
-        <label class="field"><span>Upload Orca profile JSON files</span>
-          <input type="file" name="profile_files" accept=".json,application/json" multiple>
-          <small class="muted">Files are validated as JSON objects and saved in the profile directory root. Maximum 5 MB each, 20 MB total.</small>
-        </label>
-        <div>
-          <span class="muted small">JSON files in the profile directory</span>
-          <p class="hint">{{ orca.profile_files|join(', ') if orca.profile_files else 'No profile JSON files found.' }}</p>
-        </div>
-      </div>
-      <div class="admin-settings-footer">
-        <p class="muted small">Changes affect new slice requests. Existing queued jobs keep their sliced files.</p>
-        <button class="btn primary">Save OrcaSlicer configuration</button>
-      </div>
-    </form>
-  </div>
+    </details>
 
-  <div class="panel">
-    <form method="post" action="/admin/github" class="admin-settings-form">
-      <div class="admin-card-title">
+    <details class="panel admin-setting-section">
+      <summary class="admin-setting-summary">
         <span class="material-symbols-rounded">deployed_code</span>
-        <div><h3>GitHub sign-in</h3>
+        <div class="admin-setting-summary-copy"><h3>GitHub sign-in</h3>
           <p>Let people log in and register with GitHub. Accounts are tied to the GitHub account, not an email or username.</p></div>
         {% if github_enabled %}<span class="chip ok">On</span>{% else %}<span class="chip ghost">Off</span>{% endif %}
+      </summary>
+      <div class="admin-setting-body">
+        <form method="post" action="/admin/github" class="admin-settings-form">
+          <div class="admin-setting-options">
+            <ol class="hint github-steps">
+              <li>At <b>github.com/settings/developers</b>, create an <b>OAuth App</b> (New OAuth App).</li>
+              <li>Set <b>Authorization callback URL</b> to:
+              <code class="copyable">{{ github.callback_url }}</code></li>
+              <li>Paste the <b>Client ID</b> and a generated <b>Client secret</b> below and save.</li>
+            </ol>
+            <label class="field"><span>Client ID</span>
+              <input type="text" name="github_client_id" value="{{ github.client_id }}"
+                   autocomplete="off" placeholder="Iv1.abc123…">
+            </label>
+            <label class="field"><span>Client secret</span>
+              <input type="password" name="github_client_secret" autocomplete="off"
+                   placeholder="{{ 'Leave blank to keep the current secret' if github.secret_set else 'Paste the client secret' }}">
+              {% if github.secret_set %}<small class="muted">A secret is already saved. Leave blank to keep it.</small>{% endif %}
+            </label>
+            <label class="field"><span>Required organization <span class="muted">(optional)</span></span>
+              <input type="text" name="github_required_org" value="{{ github.required_org }}"
+                   autocomplete="off" placeholder="e.g. my-makerspace">
+              <small class="muted">Only members of this GitHub organization can sign in or register. Leave blank to allow any GitHub account.</small>
+            </label>
+            {% if github.from_env %}<p class="hint">A value is also set via environment variable; anything saved here takes priority.</p>{% endif %}
+          </div>
+          <div class="admin-settings-footer">
+            <p class="muted small">New GitHub users get an account only when self-registration is on above.</p>
+            {% if github_enabled %}
+            <button class="btn link danger" name="clear" value="1"
+                  onclick="return confirm('Turn off GitHub sign-in? People won\'t be able to log in with GitHub until you re-enable it.')">Turn off</button>
+            {% endif %}
+            <button class="btn primary">Save GitHub settings</button>
+          </div>
+        </form>
       </div>
-      <div class="admin-setting-options">
-        <ol class="hint github-steps">
-          <li>At <b>github.com/settings/developers</b>, create an <b>OAuth App</b> (New OAuth App).</li>
-          <li>Set <b>Authorization callback URL</b> to:
-            <code class="copyable">{{ github.callback_url }}</code></li>
-          <li>Paste the <b>Client ID</b> and a generated <b>Client secret</b> below and save.</li>
-        </ol>
-        <label class="field"><span>Client ID</span>
-          <input type="text" name="github_client_id" value="{{ github.client_id }}"
-                 autocomplete="off" placeholder="Iv1.abc123…">
-        </label>
-        <label class="field"><span>Client secret</span>
-          <input type="password" name="github_client_secret" autocomplete="off"
-                 placeholder="{{ 'Leave blank to keep the current secret' if github.secret_set else 'Paste the client secret' }}">
-          {% if github.secret_set %}<small class="muted">A secret is already saved. Leave blank to keep it.</small>{% endif %}
-        </label>
-        <label class="field"><span>Required organization <span class="muted">(optional)</span></span>
-          <input type="text" name="github_required_org" value="{{ github.required_org }}"
-                 autocomplete="off" placeholder="e.g. my-makerspace">
-          <small class="muted">Only members of this GitHub organization can sign in or register. Leave blank to allow any GitHub account.</small>
-        </label>
-        {% if github.from_env %}<p class="hint">A value is also set via environment variable; anything saved here takes priority.</p>{% endif %}
-      </div>
-      <div class="admin-settings-footer">
-        <p class="muted small">New GitHub users get an account only when self-registration is on above.</p>
-        <span class="grow"></span>
-        {% if github_enabled %}
-        <button class="btn link danger" name="clear" value="1"
-                onclick="return confirm('Turn off GitHub sign-in? People won\'t be able to log in with GitHub until you re-enable it.')">Turn off</button>
-        {% endif %}
-        <button class="btn primary">Save GitHub settings</button>
-      </div>
-    </form>
-  </div>
+    </details>
 
   {% macro oauth_fields(p, editing) %}
   <label class="field"><span>Display name</span>
@@ -274,12 +286,13 @@
   <p class="hint">Fields name the keys read from the provider's userinfo response. The User ID field must be stable (OpenID uses <code>sub</code>); the Login/email field is shown as a label only.</p>
   {% endmacro %}
 
-  <div class="panel">
-    <div class="admin-card-title">
+  <details class="panel admin-setting-section">
+    <summary class="admin-setting-summary">
       <span class="material-symbols-rounded">key</span>
-      <div><h3>OAuth / OpenID providers</h3>
+      <div class="admin-setting-summary-copy"><h3>OAuth / OpenID providers</h3>
         <p>Add any OAuth2 provider (Google, Microsoft, GitLab, Authentik, Keycloak…). People sign in or link it from their account page; accounts are tied to the provider's user id.</p></div>
-    </div>
+    </summary>
+    <div class="admin-setting-body">
 
     {% for p in oauth_admin %}
     <details class="panel admin-group" id="oauth-{{ p.id }}">
@@ -315,40 +328,41 @@
         <div class="actions"><button class="btn primary">Add provider</button></div>
       </form>
     </details>
-  </div>
+    </div>
+  </details>
 
-  <div class="panel admin-accounts">
-    <div class="admin-card-title">
+  <details class="panel admin-setting-section">
+    <summary class="admin-setting-summary">
       <span class="material-symbols-rounded">admin_panel_settings</span>
-      <div><h3>Admin accounts</h3>
+      <div class="admin-setting-summary-copy"><h3>Admin accounts</h3>
         <p>People who can open this page by logging in to their own account. The admin password keeps working as a backup.</p></div>
-    </div>
-    <div class="admin-account-list">
-      {% for u in users %}
-      <div class="admin-account-row">
-        <span class="user-avatar">{{ u.display_name[0]|upper }}</span>
-        <div class="grow"><b>{{ u.display_name }}</b><span class="muted small">{{ pw_usernames.get(u.id, "") }}</span></div>
-        {% if u.is_admin %}<span class="chip admin-role">Admin</span>{% endif %}
-        <form method="post" action="/admin/users/{{ u.id }}/toggle-admin"
-              {% if u.is_admin %}onsubmit='return confirm({{ ("Remove admin access from " ~ u.display_name ~ "?")|tojson }})'{% endif %}>
-          <button class="btn sm {{ 'danger' if u.is_admin }}">{{ "Remove admin" if u.is_admin else "Make admin" }}</button>
-        </form>
-      </div>
-      {% else %}
-      <p class="muted small">No accounts yet. Create one under Users below, or turn on self-registration.</p>
-      {% endfor %}
-    </div>
-  </div>
-
-  <details class="panel admin-group">
-    <summary>
-      <span class="material-symbols-rounded">bedtime</span>
-      <h3>Quiet hours</h3>
-      {% if quiet.enabled %}{% if quiet.active_now %}<span class="chip warn">Active now</span>{% else %}<span class="chip ok">On</span>{% endif %}{% else %}<span class="chip ghost">Off</span>{% endif %}
-      <span class="grow"></span>
-      <span class="muted small">Hold new prints overnight</span>
     </summary>
-    <div class="inner">
+    <div class="admin-setting-body">
+      <div class="admin-account-list">
+        {% for u in users %}
+        <div class="admin-account-row">
+          <span class="user-avatar">{{ u.display_name[0]|upper }}</span>
+          <div class="grow"><b>{{ u.display_name }}</b><span class="muted small">{{ pw_usernames.get(u.id, "") }}</span></div>
+          {% if u.is_admin %}<span class="chip admin-role">Admin</span>{% endif %}
+          <form method="post" action="/admin/users/{{ u.id }}/toggle-admin"
+                {% if u.is_admin %}onsubmit='return confirm({{ ("Remove admin access from " ~ u.display_name ~ "?")|tojson }})'{% endif %}>
+            <button class="btn sm {{ 'danger' if u.is_admin }}">{{ "Remove admin" if u.is_admin else "Make admin" }}</button>
+          </form>
+        </div>
+        {% else %}
+        <p class="muted small">No accounts yet. Create one under Users below, or turn on self-registration.</p>
+        {% endfor %}
+      </div>
+    </div>
+  </details>
+
+  <details class="panel admin-setting-section">
+    <summary class="admin-setting-summary">
+      <span class="material-symbols-rounded">bedtime</span>
+      <div class="admin-setting-summary-copy"><h3>Quiet hours</h3><p>Hold new prints overnight.</p></div>
+      {% if quiet.enabled %}{% if quiet.active_now %}<span class="chip warn">Active now</span>{% else %}<span class="chip ok">On</span>{% endif %}{% else %}<span class="chip ghost">Off</span>{% endif %}
+    </summary>
+    <div class="admin-setting-body">
       <form method="post" action="/admin/quiet-hours" class="admin-settings-form">
         <p class="hint">Prints already running keep going and finish normally; the queue just won't start a new print until the window ends.</p>
         <label class="check">
@@ -367,15 +381,13 @@
     </div>
   </details>
 
-  <details class="panel admin-group">
-    <summary>
+  <details class="panel admin-setting-section">
+    <summary class="admin-setting-summary">
       <span class="material-symbols-rounded">receipt_long</span>
-      <h3>Audit log</h3>
+      <div class="admin-setting-summary-copy"><h3>Audit log</h3><p>Review recent administrator actions.</p></div>
       <span class="chip ghost">{{ audit_log|length }}</span>
-      <span class="grow"></span>
-      <span class="muted small">Recent admin actions</span>
     </summary>
-    <div class="inner">
+    <div class="admin-setting-body">
       {% if audit_log %}
       <div class="audit-log">
         {% for e in audit_log %}
@@ -395,9 +407,10 @@
       {% endif %}
     </div>
   </details>
+  </div>
 </section>
 
-<section>
+<section class="admin-page-section">
   <div class="head">
     <span class="material-symbols-rounded">groups</span>
     <h2>Groups</h2>
@@ -441,7 +454,7 @@
   </details>
 </section>
 
-<section>
+<section class="admin-page-section">
   <div class="head">
     <span class="material-symbols-rounded">print</span>
     <h2>Printers</h2>
@@ -560,7 +573,7 @@
   <div class="empty">No printers yet. Add one below.</div>
   {% endfor %}
 
-  <div class="panel" style="margin-top:16px">
+  <div class="panel admin-add-printer">
     <div class="head">
       <span class="material-symbols-rounded">add_circle</span>
       <h2>Add a printer</h2>
@@ -582,7 +595,7 @@
   </div>
 </section>
 
-<section>
+<section class="admin-page-section">
   <div class="head">
     <span class="material-symbols-rounded">list</span>
     <h2>Queue</h2>
@@ -632,7 +645,7 @@
   </div>
 </section>
 
-<section>
+<section class="admin-page-section">
   <div class="head">
     <span class="material-symbols-rounded">history</span>
     <h2>History</h2>
@@ -666,7 +679,7 @@
     </table>
   </div>
 </section>
-<section>
+<section class="admin-page-section">
   <div class="head">
     <span class="material-symbols-rounded">group</span>
     <h2>Users</h2>

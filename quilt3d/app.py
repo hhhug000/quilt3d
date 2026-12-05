@@ -1624,22 +1624,28 @@ def admin_save_settings(request: Request, require_login_to_print: str = Form("")
                         cancelled_job_limits: str = Form("full"),
                         self_registration_enabled: str = Form(""),
                         registration_default_can_print: str = Form(""),
-                        registration_default_printer_ids: list[int] = Form(default=[])):
+                        registration_default_printer_ids: list[int] = Form(default=[]),
+                        settings_section: str = Form("all")):
     require_admin(request)
-    if cancelled_job_limits not in limits.CANCEL_MODES:
+    if settings_section not in {"all", "access", "registration"}:
+        raise HTTPException(400, "Invalid settings section")
+    if settings_section in {"all", "access"} and cancelled_job_limits not in limits.CANCEL_MODES:
         flash(request, "Choose a valid cancelled-job quota policy.", "error")
         return back()
-    configured_printers = {p["id"] for p in db.list_printers()}
-    if any(pid not in configured_printers for pid in registration_default_printer_ids):
-        flash(request, "Choose only configured printers for new accounts.", "error")
-        return back()
-    db.set_setting("require_login_to_print", "1" if require_login_to_print else "0")
-    db.set_setting("users_cancel_own_only", "1" if users_cancel_own_only else "0")
-    db.set_setting("cancelled_job_limits", cancelled_job_limits)
-    db.set_setting("self_registration_enabled", "1" if self_registration_enabled else "0")
-    db.set_setting("registration_default_can_print", "1" if registration_default_can_print else "0")
-    db.set_setting("registration_default_printer_ids",
-                   json.dumps(sorted(set(registration_default_printer_ids))))
+    if settings_section in {"all", "registration"}:
+        configured_printers = {p["id"] for p in db.list_printers()}
+        if any(pid not in configured_printers for pid in registration_default_printer_ids):
+            flash(request, "Choose only configured printers for new accounts.", "error")
+            return back()
+    if settings_section in {"all", "access"}:
+        db.set_setting("require_login_to_print", "1" if require_login_to_print else "0")
+        db.set_setting("users_cancel_own_only", "1" if users_cancel_own_only else "0")
+        db.set_setting("cancelled_job_limits", cancelled_job_limits)
+    if settings_section in {"all", "registration"}:
+        db.set_setting("self_registration_enabled", "1" if self_registration_enabled else "0")
+        db.set_setting("registration_default_can_print", "1" if registration_default_can_print else "0")
+        db.set_setting("registration_default_printer_ids",
+                       json.dumps(sorted(set(registration_default_printer_ids))))
     audit(request, "Saved settings")
     flash(request, "Settings saved.")
     return back()

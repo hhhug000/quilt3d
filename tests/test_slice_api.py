@@ -131,6 +131,55 @@ class SliceApiTests(unittest.TestCase):
         )
         self.assertEqual(list(app.load_profiles(profile_dir)), ["p1s-pla"])
 
+    def test_admin_access_settings_save_does_not_change_signup_defaults(self):
+        with (
+            patch.object(app, "require_admin"),
+            patch.object(app.db, "list_printers") as list_printers,
+            patch.object(app.db, "set_setting") as set_setting,
+            patch.object(app, "audit"),
+            patch.object(app, "flash"),
+            patch.object(app, "back", return_value="redirect"),
+        ):
+            result = app.admin_save_settings(
+                object(),
+                require_login_to_print="1",
+                cancelled_job_limits="exclude",
+                settings_section="access",
+            )
+
+        self.assertEqual(result, "redirect")
+        list_printers.assert_not_called()
+        self.assertEqual(
+            [call.args[0] for call in set_setting.call_args_list],
+            ["require_login_to_print", "users_cancel_own_only", "cancelled_job_limits"],
+        )
+
+    def test_admin_registration_settings_save_does_not_change_access_rules(self):
+        with (
+            patch.object(app, "require_admin"),
+            patch.object(app.db, "list_printers", return_value=[{"id": 7}]),
+            patch.object(app.db, "set_setting") as set_setting,
+            patch.object(app, "audit"),
+            patch.object(app, "flash"),
+            patch.object(app, "back", return_value="redirect"),
+        ):
+            result = app.admin_save_settings(
+                object(),
+                self_registration_enabled="1",
+                registration_default_printer_ids=[7],
+                settings_section="registration",
+            )
+
+        self.assertEqual(result, "redirect")
+        self.assertEqual(
+            [call.args[0] for call in set_setting.call_args_list],
+            [
+                "self_registration_enabled",
+                "registration_default_can_print",
+                "registration_default_printer_ids",
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
