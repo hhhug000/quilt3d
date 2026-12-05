@@ -1,0 +1,136 @@
+import importlib
+import io
+import json
+import sys
+import tempfile
+import unittest
+from contextlib import contextmanager
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+from fastapi import HTTPException
+from starlette.datastructures import UploadFile
+
+from quilt3d import threemf
+from quilt3d.slicer import OrcaProfile
+
+app = importlib.import_module("quilt3d.app")
+
+
+class SliceApiTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.source = Path(self.temp.name) / "model.stl"
+        self.profile = OrcaProfile(
+            id="p1s-pla",
+            printer_model_id="C12",
+            machine_settings=self.source,
+            process_settings=self.source,
+            filaments={"PLA": self.source},
+        )
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_submit_model_persists_validated_quantity_and_settings(self):
+        request = object()
+        upload = UploadFile(filename="part.stl", file=io.BytesIO(b"model"))
+        with (
+            patch.object(app, "_require_print_access", return_value=None),
+            patch.object(app, "_orca_profile_options", return_value=[{"id": "p1s-pla"}]),
+            patch.object(app, "is_admin", return_value=False),
+            patch.object(app, "_save_upload", return_value=self.source),
+            patch.object(app, "OrcaSlicer") as slicer_type,
+            patch.object(app.db, "create_slice_task") as create_task,
+            patch.object(app.slice_tasks, "wake") as wake,
+        ):
+            slicer_type.return_value.profiles.return_value = {"p1s-pla": self.profile}
+            result = app.api_create_slice_job(
+                request, upload, "Phone stand", "p1s-pla", "PLA", 3,
+                '{"layer_height": 0.2}',
+            )
+
+        task = create_task.call_args.args[0]
+        self.assertEqual(task["quantity"], 3)
+        self.assertEqual(task["settings"], '{"layer_height": 0.2}')
+        self.assertEqual(task["source_name"], "part.stl")
+        self.assertEqual(result["slice_job_id"], task["id"])
+        slicer_type.return_value.command.assert_called_once()
+        wake.assert_called_once()
+
+    def test_submit_rejects_quantity_above_limit(self):
+        request = object()
+        upload = UploadFile(filename="part.stl", file=io.BytesIO(b"model"))
+        with patch.object(app, "_require_print_access", return_value=None):
+            with self.assertRaises(HTTPException) as raised:
+                app.api_create_slice_job(
+                    request, upload, "", "p1s-pla", "PLA", 101, "{}"
+                )
+        self.assertEqual(raised.exception.status_code, 400)
+
+    def test_sliced_plates_and_task_completion_commit_together(self):
+        connection = MagicMock()
+        plate = threemf.Plate(index=1, printer_model="C12", est_seconds=120)
+
+        @contextmanager
+        def transaction():
+            yield connection
+
+        with (
+            patch.object(app.threemf, "parse", return_value=[plate]),
+            patch.object(app.db, "tx", side_effect=transaction),
+            patch.object(app.db, "add_jobs", return_value=[42]) as add_jobs,
+            patch.object(app.db, "update_slice_task") as complete_task,
+            patch.object(app.db, "get_job", return_value={"id": 42}),
+            patch.object(app.manager, "job_view", return_value={"id": 42}),
+            patch.object(app.manager, "poke"),
+        ):
+            result = app._queue_sliced_file(
+                self.source, "part.stl", "Uploader", None, None,
+                draft=True, complete_slice_task="slice-task",
+            )
+
+        self.assertEqual(result["job_ids"], [42])
+        self.assertEqual(add_jobs.call_args.kwargs["conn"], connection)
+        self.assertEqual(complete_task.call_args.args[0], "slice-task")
+        self.assertEqual(complete_task.call_args.kwargs["conn"], connection)
+        self.assertEqual(complete_task.call_args.kwargs["result_job_ids"], "[42]")
+
+    def test_admin_saves_runtime_override_manifest_and_uploaded_profiles(self):
+        profile_dir = Path(self.temp.name) / "profiles"
+        manifest = {
+            "profiles": [{
+                "id": "p1s-pla",
+                "printer_model_id": "C12",
+                "machine_settings": "machine.json",
+                "process_settings": "process.json",
+                "filaments": {"PLA": "pla.json"},
+            }]
+        }
+        uploads = [
+            UploadFile(filename=name, file=io.BytesIO(b"{}"))
+            for name in ("machine.json", "process.json", "pla.json")
+        ]
+        with (
+            patch.object(app, "require_admin"),
+            patch.object(app.db, "set_setting") as set_setting,
+            patch.object(app.db, "clear_setting"),
+            patch.object(app, "audit"),
+            patch.object(app, "flash"),
+            patch.object(app, "back", return_value="redirect"),
+        ):
+            result = app.admin_save_orca(
+                object(), sys.executable, str(profile_dir), json.dumps(manifest), uploads
+            )
+
+        self.assertEqual(result, "redirect")
+        self.assertEqual(set_setting.call_args_list[0].args, ("orca_slicer", sys.executable))
+        self.assertEqual(
+            set_setting.call_args_list[1].args,
+            ("orca_profiles_dir", str(profile_dir.resolve())),
+        )
+        self.assertEqual(list(app.load_profiles(profile_dir)), ["p1s-pla"])
+
+
+if __name__ == "__main__":
+    unittest.main()

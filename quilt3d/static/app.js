@@ -662,11 +662,37 @@ document.addEventListener("click", async (ev) => {
 const form = $("#upload");
 if (form) {
   const drop = $("#drop"), fileInput = form.file;
+  const mode = $("#upload-mode"), orcaSettings = $("#orca-settings");
+  const profiles = JSON.parse($("#orca-profiles").textContent || "[]");
+  const profileSelect = $("#orca-profile"), filamentSelect = $("#orca-filament");
+  const button = form.querySelector("button[type=submit]");
+  const bar = $("#upload-progress");
+  const taskStorageKey = "quilt3d-slice-task";
+
+  function syncMode() {
+    const slicing = mode.value === "orca";
+    orcaSettings.hidden = !slicing;
+    fileInput.accept = slicing ? ".stl,.3mf" : ".3mf";
+    $("#drop-name").textContent = fileInput.files.length
+      ? fileInput.files[0].name : slicing ? "Drop an STL or 3MF model here" : "Drop a .gcode.3mf here";
+    button.textContent = slicing ? "Slice model & choose printer" : "Choose printer & filament";
+  }
+
+  function syncFilaments() {
+    const profile = profiles.find((p) => p.id === profileSelect.value);
+    filamentSelect.innerHTML = (profile?.filaments || [])
+      .map((name) => `<option value="${esc(name)}">${esc(name)}</option>`).join("");
+  }
+  mode.addEventListener("change", syncMode);
+  profileSelect.addEventListener("change", syncFilaments);
+  syncMode();
+  syncFilaments();
 
   function showFile() {
     const f = fileInput.files[0];
     drop.classList.toggle("has", !!f);
-    $("#drop-name").textContent = f ? f.name : "Drop a .gcode.3mf here";
+    $("#drop-name").textContent = f ? f.name
+      : mode.value === "orca" ? "Drop an STL or 3MF model here" : "Drop a .gcode.3mf here";
     $("#drop-hint").textContent = f ? `${(f.size / 1048576).toFixed(1)} MB · click to change` : "or click to choose a file";
   }
   fileInput.addEventListener("change", showFile);
@@ -677,39 +703,113 @@ if (form) {
     if (ev.dataTransfer.files.length) { fileInput.files = ev.dataTransfer.files; showFile(); }
   });
 
+  function acceptQueuedJobs(data) {
+    for (const id of data.job_ids) tokens[id] = data.token;
+    saveTokens();
+    fileInput.value = "";
+    form.uploader.value = "";
+    showFile();
+    drafts = data.jobs.slice();
+    draftTotal = drafts.length;
+    if (drafts.length) openJobDialog(drafts.shift(), true);
+    else toast("Slicing finished, but no printable plates were found", true);
+  }
+
+  async function watchSliceTask(task, done) {
+    localStorage.setItem(taskStorageKey, JSON.stringify(task));
+    button.disabled = true;
+    button.textContent = "Slicing model…";
+    for (;;) {
+      try {
+        const response = await fetch(`/api/slice-jobs/${encodeURIComponent(task.id)}`, {
+          headers: { "X-Job-Token": task.token },
+          cache: "no-store",
+        });
+        const status = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(status.detail || `Could not check slicing status (${response.status})`);
+        if (status.status === "failed") throw new Error(status.error || "Slicing failed");
+        if (status.status === "completed") {
+          localStorage.removeItem(taskStorageKey);
+          done();
+          acceptQueuedJobs(status);
+          return;
+        }
+        button.textContent = status.status === "pending" ? "Waiting to slice…" : "Slicing model…";
+      } catch (e) {
+        if (e.message !== "Failed to fetch" && !e.message.includes("NetworkError")) {
+          localStorage.removeItem(taskStorageKey);
+          done();
+          toast(e.message, true);
+          return;
+        }
+        button.textContent = "Slicing – reconnecting…";
+      }
+      await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+    }
+  }
+
   form.addEventListener("submit", (ev) => {
     ev.preventDefault();
-    if (!fileInput.files.length) { toast("Choose a sliced .gcode.3mf file first", true); return; }
-    const bar = $("#upload-progress"), btn = form.querySelector("button[type=submit]");
+    const slicing = mode.value === "orca";
+    const filename = fileInput.files[0]?.name || "";
+    if (!filename) { toast(slicing ? "Choose an STL or 3MF model first" : "Choose a sliced .gcode.3mf file first", true); return; }
+    if (slicing ? !/\.(stl|3mf)$/i.test(filename) : !/\.3mf$/i.test(filename)) {
+      toast(slicing ? "Choose an STL or 3MF model" : "Choose a sliced 3MF file", true);
+      return;
+    }
+    const btn = button;
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", "/api/jobs");
+    xhr.open("POST", slicing ? "/api/slice-jobs" : "/api/jobs");
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable) bar.firstElementChild.style.width = `${(e.loaded / e.total) * 100}%`;
     };
     const label = btn.textContent;
     const done = () => { bar.classList.add("hidden"); btn.disabled = false; btn.textContent = label; };
     xhr.onload = async () => {
-      done();
       let data = {};
       try { data = JSON.parse(xhr.responseText); } catch {}
-      if (xhr.status !== 200) { toast(data.detail || `Upload failed (${xhr.status})`, true); return; }
-      for (const id of data.job_ids) tokens[id] = data.token;
-      saveTokens();
-      fileInput.value = "";
-      form.uploader.value = "";
-      showFile();
-      // Nothing is queued yet: pick the printer and filament, then confirm.
-      drafts = data.jobs.slice();
-      draftTotal = drafts.length;
-      openJobDialog(drafts.shift(), true);
+      if (xhr.status !== 200) { done(); toast(data.detail || `Upload failed (${xhr.status})`, true); return; }
+      if (slicing) {
+        bar.firstElementChild.style.width = "100%";
+        watchSliceTask({ id: data.slice_job_id, token: data.token }, done);
+      } else {
+        done();
+        acceptQueuedJobs(data);
+      }
     };
     xhr.onerror = () => { done(); toast("Upload failed – network error", true); };
     bar.classList.remove("hidden");
     bar.firstElementChild.style.width = "0";
     btn.disabled = true;
     btn.textContent = "Uploading…";
-    xhr.send(new FormData(form));
+    const data = new FormData(form);
+    if (slicing) {
+      const settings = {};
+      for (const input of form.querySelectorAll("[data-setting]")) {
+        if (input.dataset.setting === "enable_support") {
+          if (input.value !== "") settings[input.dataset.setting] = input.value === "1";
+        } else if (input.value !== "") settings[input.dataset.setting] = Number(input.value);
+      }
+      data.set("quantity", $("#orca-quantity").value);
+      data.set("settings", JSON.stringify(settings));
+    }
+    xhr.send(data);
   });
+
+  try {
+    const task = JSON.parse(localStorage.getItem(taskStorageKey) || "null");
+    if (task?.id && task?.token) {
+      mode.value = "orca";
+      syncMode();
+      watchSliceTask(task, () => {
+        bar.classList.add("hidden");
+        button.disabled = false;
+        button.textContent = "Slice model & choose printer";
+      });
+    }
+  } catch {
+    localStorage.removeItem(taskStorageKey);
+  }
 }
 
 refresh();

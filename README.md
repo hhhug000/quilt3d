@@ -83,6 +83,8 @@ Then open http://localhost:8000. The admin page is at `/admin`.
 | `QUILT_HOST` / `QUILT_PORT` | `0.0.0.0` / `8000` | Where the web page is served |
 | `QUILT_GITHUB_CLIENT_ID` / `QUILT_GITHUB_CLIENT_SECRET` | unset | Optional fallback for GitHub sign-in; normally set in the admin panel |
 | `QUILT_VAPID_SUBJECT` | `mailto:admin@quilt3d.local` | Contact URI used by browser push services |
+| `QUILT_ORCA_SLICER` | Docker: bundled OrcaSlicer; otherwise unset | OrcaSlicer CLI executable path |
+| `QUILT_ORCA_PROFILES_DIR` | `$QUILT_DATA_DIR/orca-profiles` | Directory containing OrcaSlicer profile JSON files |
 
 </details>
 
@@ -152,6 +154,46 @@ sites and on localhost; each browser must be enabled separately. Webhooks are
 sent as JSON and are restricted to HTTPS destinations that resolve to public
 IP addresses. The VAPID key pair is stored in the application database, so keep
 the database in your normal backups.
+
+## OrcaSlicer integration
+
+The Docker image includes the pinned OrcaSlicer 2.5.3 Linux AppImage, extracted
+at build time so it does not need FUSE at runtime. On a host install, set
+`QUILT_ORCA_SLICER` to the OrcaSlicer executable (for example
+`C:\Program Files\OrcaSlicer\orca-slicer.exe` on Windows), or override the
+executable and profile directory under **Admin → Settings → OrcaSlicer**. That
+dashboard section also edits `profiles.json` and uploads its JSON profile files.
+The CLI runner and profile loader power the **Slice with OrcaSlicer** option on the upload page.
+Slicing runs as a persisted background task. When it finishes, the generated
+plates enter the existing printer-and-filament confirmation flow as drafts.
+
+Put exported OrcaSlicer machine, process, and filament JSON profiles under
+`QUILT_ORCA_PROFILES_DIR` (by default `/data/orca-profiles`) and create
+`profiles.json` to map profile IDs to those files:
+
+```json
+{
+  "profiles": [
+    {
+      "id": "p1s-pla",
+      "printer_model_id": "C12",
+      "machine_settings": "p1s/machine.json",
+      "process_settings": "p1s/0.20mm.json",
+      "filaments": {
+        "PLA": "filaments/pla.json"
+      }
+    }
+  ]
+}
+```
+
+Paths in the manifest must be relative to the profile directory. A slice request
+can specify quantity (1–100 copies), layer height, infill, wall loops, and
+supports. OrcaSlicer arranges copies across as few plates as it can for the
+selected printer profile. Allocation across multiple printer types is not
+implemented yet. OrcaSlicer is distributed under AGPL-3.0; its
+[source and license](https://github.com/OrcaSlicer/OrcaSlicer/tree/v2.5.3)
+are referenced in the Docker image's `UPSTREAM-LICENSE.txt`.
 
 ## Adding a printer
 

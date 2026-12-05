@@ -5,7 +5,7 @@
 <div class="page-head">
   <span class="eyebrow">Upload</span>
   <h1>Add a print</h1>
-  <p>Slice your model, export a .gcode.3mf file, then drop it here</p>
+  <p>Upload a sliced plate or slice a model here with OrcaSlicer</p>
 </div>
 
 {% if require_login and not user %}
@@ -20,17 +20,58 @@
       <span class="material-symbols-rounded">upload_file</span>
       <h2>Choose file</h2>
     </div>
+    <label class="field"><span>Upload type</span>
+      <select id="upload-mode">
+        <option value="sliced">Already sliced (.gcode.3mf)</option>
+        <option value="orca" {% if not orca_profiles %}disabled{% endif %}>Slice with OrcaSlicer</option>
+      </select>
+    </label>
     <label class="drop" id="drop">
       <input type="file" name="file" accept=".3mf">
       <span class="material-symbols-rounded drop-icon">folder_open</span>
       <b id="drop-name">Drop a .gcode.3mf here</b>
       <span id="drop-hint">or click to choose a file</span>
     </label>
+    <div id="orca-settings" hidden>
+      <label class="field"><span>Printer profile</span>
+        <select name="profile_id" id="orca-profile">
+          {% for profile in orca_profiles %}
+          <option value="{{ profile.id }}">{{ profile.id }} — {{ profile.model }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label class="field"><span>Material</span>
+        <select name="filament" id="orca-filament"></select>
+      </label>
+      <label class="field"><span>Total quantity</span>
+        <input type="number" id="orca-quantity" min="1" max="100" step="1" value="1">
+        <small>OrcaSlicer will arrange copies across as few plates as it can.</small>
+      </label>
+      <div class="settings-grid">
+        <label class="field"><span>Layer height (mm)</span>
+          <input type="number" data-setting="layer_height" min="0.05" max="1" step="0.01" placeholder="Profile default">
+        </label>
+        <label class="field"><span>Infill (%)</span>
+          <input type="number" data-setting="sparse_infill_density" min="0" max="100" step="1" placeholder="Profile default">
+        </label>
+        <label class="field"><span>Wall loops</span>
+          <input type="number" data-setting="wall_loops" min="1" max="10" step="1" placeholder="Profile default">
+        </label>
+        <label class="field"><span>Supports</span>
+          <select data-setting="enable_support">
+            <option value="">Profile default</option>
+            <option value="1">Enabled</option>
+            <option value="0">Disabled</option>
+          </select>
+        </label>
+      </div>
+    </div>
     <label class="field"><span>Description</span>
       <input type="text" name="uploader" maxlength="120" placeholder="What is it? e.g. Phone stand for Sam">
     </label>
     <input type="hidden" name="draft" value="1">
     <div class="progress hidden" id="upload-progress"><i></i></div>
+    {% if orca_error %}<p class="hint" id="orca-error">{{ orca_error }}</p>{% endif %}
     <button class="btn primary go" type="submit">Choose printer &amp; filament</button>
   </form>
 
@@ -40,13 +81,12 @@
       <h2>How it works</h2>
     </div>
     <ol class="how">
-      <li>Slice your model in <b>Bambu Studio</b> or <b>OrcaSlicer</b>.</li>
-      <li>Go to <b>File → Export → Export plate sliced file</b> and save the <b>.gcode.3mf</b>.</li>
-      <li>Drop it here, fill in a description, then click <b>Choose printer &amp; filament</b>.</li>
-      <li>Pick the printer and assign your filament colours. Click <b>Save</b>.</li>
+      <li>Upload a model and choose <b>Slice with OrcaSlicer</b>, or slice it in Bambu Studio / OrcaSlicer and export a <b>.gcode.3mf</b>.</li>
+      <li>For Orca slicing, select a printer profile and material, then set quantity and any optional overrides.</li>
+      <li>After slicing, choose a printer and assign filament colours. Click <b>Add to queue</b>.</li>
       <li>Your job joins the queue — it'll print as soon as the printer is free.</li>
     </ol>
-    <p class="hint">Max {{ max_mb }} MB per file. Multi-plate files create one queue entry per plate.</p>
+    <p class="hint">Max {{ max_mb }} MB per file. Quantity is limited to 100 copies. Multi-plate files create one queue entry per plate.</p>
   </div>
 </div>
 
@@ -68,5 +108,6 @@
     </div>
   </form>
 </dialog>
+<script type="application/json" id="orca-profiles">{{ orca_profiles|tojson }}</script>
 {% endblock %}
 {% block scripts %}<script src="/static/app.js"></script>{% endblock %}

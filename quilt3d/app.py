@@ -2,8 +2,10 @@ import hmac
 import json
 import logging
 import math
+import os
 import re
 import secrets
+import tempfile
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -16,10 +18,19 @@ from fastapi.templating import Jinja2Templates
 from itsdangerous import BadData, URLSafeTimedSerializer
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import auth, db, limits, notify, threemf
+from . import auth, db, limits, notify, slice_tasks, threemf
 from .bambu import probe
-from .config import ADMIN_PASSWORD, MAX_UPLOAD_MB, SECRET_KEY, THUMB_DIR, UPLOAD_DIR
+from .config import (
+    ADMIN_PASSWORD,
+    MAX_UPLOAD_MB,
+    ORCA_PROFILES_DIR,
+    ORCA_SLICER,
+    SECRET_KEY,
+    THUMB_DIR,
+    UPLOAD_DIR,
+)
 from .manager import compatible, manager, spool_matches
+from .slicer import OrcaSlicer, ProfileError, SlicerUnavailable, SlicingError, load_profiles
 from .threemf import MODELS
 
 log = logging.getLogger(__name__)
@@ -29,7 +40,9 @@ HERE = Path(__file__).parent
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     manager.start()
+    slice_tasks.start(_enqueue_sliced_result)
     yield
+    slice_tasks.shutdown()
     manager.shutdown()
 
 
@@ -136,8 +149,13 @@ def notification_service_worker():
 def upload_page(request: Request):
     printers = [{"id": p["id"], "name": p["name"]} for p in db.list_printers() if p["enabled"]]
     require_login = db.get_setting("require_login_to_print", "0") == "1"
+    try:
+        orca_profiles = _orca_profile_options(request)
+        orca_error = "" if orca_profiles else "No configured Orca profiles match an available printer."
+    except SlicingError as e:
+        orca_profiles, orca_error = [], str(e)
     return tmpl(request, "upload.html", printers=printers, max_mb=MAX_UPLOAD_MB,
-                require_login=require_login)
+                require_login=require_login, orca_profiles=orca_profiles, orca_error=orca_error)
 
 
 @app.get("/api/state")
@@ -167,16 +185,7 @@ def api_clear_bed(pid: int):
 _SAFE = re.compile(r"[^A-Za-z0-9._ -]+")
 
 
-@app.post("/api/jobs")
-def api_upload(
-    request: Request,
-    file: UploadFile = File(...),
-    uploader: str = Form(""),
-    target_printer: str = Form(""),
-    draft: str = Form(""),
-):
-    """Add a sliced file. With draft=1 the jobs are held back (not queued, not shown)
-    until the uploader confirms the printer and filament via /api/jobs/{id}/ams."""
+def _require_print_access(request: Request) -> dict | None:
     user = current_user(request)
     if db.get_setting("require_login_to_print", "0") == "1" and not user and not request.session.get("admin"):
         raise HTTPException(403, "You need to log in to add prints")
@@ -184,31 +193,43 @@ def api_upload(
         raise HTTPException(403, "Your printing privileges have been revoked")
     if user and not is_admin(request) and db.get_user_allowed_printers(user["id"]) == []:
         raise HTTPException(403, "Your account doesn't have access to any printers yet. Ask an admin.")
-    name = Path(file.filename or "upload.gcode.3mf").name
-    if not name.lower().endswith(".3mf"):
-        raise HTTPException(400, "Upload a sliced .gcode.3mf file")
-    name = _SAFE.sub("_", name)[:120]
+    return user
 
-    stored = f"{uuid.uuid4().hex}.gcode.3mf"
-    dest = UPLOAD_DIR / stored
+
+def _save_upload(file: UploadFile, stored_name: str) -> Path:
+    dest = UPLOAD_DIR / stored_name
     limit = MAX_UPLOAD_MB * 1024 * 1024
     size = 0
-    with open(dest, "wb") as out:
-        while chunk := file.file.read(1024 * 1024):
-            size += len(chunk)
-            if size > limit:
-                out.close()
-                dest.unlink(missing_ok=True)
-                raise HTTPException(413, f"File larger than {MAX_UPLOAD_MB} MB")
-            out.write(chunk)
+    try:
+        with open(dest, "wb") as out:
+            while chunk := file.file.read(1024 * 1024):
+                size += len(chunk)
+                if size > limit:
+                    raise HTTPException(413, f"File larger than {MAX_UPLOAD_MB} MB")
+                out.write(chunk)
+    except Exception:
+        dest.unlink(missing_ok=True)
+        raise
+    return dest
 
+
+def _queue_sliced_file(
+    dest: Path,
+    name: str,
+    uploader: str,
+    target: int | None,
+    user_id: int | None,
+    *,
+    draft: bool,
+    skip_limits: bool = False,
+    complete_slice_task: str | None = None,
+) -> dict:
     try:
         plates = threemf.parse(dest)
     except threemf.InvalidFile as e:
         dest.unlink(missing_ok=True)
         raise HTTPException(400, str(e))
 
-    target = int(target_printer) if target_printer.strip().isdigit() else None
     if target is not None:
         p = db.get_printer(target)
         if not p:
@@ -221,12 +242,11 @@ def api_upload(
                                      f" but {p['name']} is {MODELS.get(p['model'], p['model'])}")
 
     jobs, token = [], secrets.token_urlsafe(16)
-    user_id = user["id"] if user else None
     for pl in plates:
         jobs.append({
             "original_name": name if len(plates) == 1 else f"{name} (plate {pl.index})",
-            "stored_name": stored,
-            "uploader": uploader.strip()[:120],
+            "stored_name": dest.name,
+            "uploader": uploader[:120],
             "user_id": user_id,
             "target_printer": target,
             "plate": pl.index,
@@ -240,15 +260,24 @@ def api_upload(
         })
     try:
         with db.tx() as conn:
-            if user and not is_admin(request):
+            if user_id is not None and not skip_limits:
                 items = [{
                     "est_seconds": pl.est_seconds,
                     "weight_g": pl.weight_g,
                     "filaments": pl.filaments,
                 } for pl in plates]
-                if error := limits.check_upload(user_id, items, draft=bool(draft)):
+                if error := limits.check_upload(user_id, items, draft=draft):
                     raise HTTPException(429, error)
             ids = db.add_jobs(jobs, conn=conn)
+            if complete_slice_task:
+                db.update_slice_task(
+                    complete_slice_task,
+                    conn=conn,
+                    status="completed",
+                    result_job_ids=json.dumps(ids),
+                    result_token=token,
+                    error="",
+                )
     except HTTPException:
         dest.unlink(missing_ok=True)
         raise
@@ -256,9 +285,172 @@ def api_upload(
         if pl.thumbnail:
             (THUMB_DIR / f"{jid}.png").write_bytes(pl.thumbnail)
     manager.poke()
-    # The token lets whoever uploaded these jobs pick AMS slots for them or cancel them.
-    return {"ok": True, "job_ids": ids, "token": token,
+    return {"job_ids": ids, "token": token,
             "jobs": [manager.job_view(db.get_job(i)) for i in ids]}
+
+
+def _enqueue_sliced_result(dest: Path, task: dict) -> dict:
+    user_id = task["user_id"]
+    if user_id is not None and not db.get_user(user_id):
+        user_id = None
+    return _queue_sliced_file(
+        dest, task["source_name"], task["uploader"], None, user_id,
+        draft=True, skip_limits=bool(task["skip_limits"]),
+        complete_slice_task=task["id"],
+    )
+
+
+def _orca_profile_options(request: Request) -> list[dict]:
+    slicer = OrcaSlicer()
+    slicer.executable_path()
+    user = current_user(request)
+    allowed = db.get_user_allowed_printers(user["id"]) if user and not is_admin(request) else None
+    printers = [p for p in db.list_printers()
+                if p["enabled"] and (allowed is None or p["id"] in allowed)]
+    options = []
+    for profile in slicer.profiles().values():
+        if not any(compatible(profile.printer_model_id, p["model"]) for p in printers):
+            continue
+        options.append({
+            "id": profile.id,
+            "model": MODELS.get(profile.printer_model_id, profile.printer_model_id),
+            "filaments": sorted(profile.filaments),
+        })
+    return options
+
+
+@app.post("/api/jobs")
+def api_upload(
+    request: Request,
+    file: UploadFile = File(...),
+    uploader: str = Form(""),
+    target_printer: str = Form(""),
+    draft: str = Form(""),
+):
+    """Add a sliced file. Draft jobs wait for printer and filament confirmation."""
+    user = _require_print_access(request)
+    name = Path(file.filename or "upload.gcode.3mf").name
+    if not name.lower().endswith(".3mf"):
+        raise HTTPException(400, "Upload a sliced .gcode.3mf file")
+    name = _SAFE.sub("_", name)[:120]
+    stored = f"{uuid.uuid4().hex}.gcode.3mf"
+    dest = _save_upload(file, stored)
+    target = int(target_printer) if target_printer.strip().isdigit() else None
+    try:
+        result = _queue_sliced_file(
+            dest, name, uploader.strip(), target, user["id"] if user else None,
+            draft=bool(draft), skip_limits=is_admin(request),
+        )
+    except Exception:
+        dest.unlink(missing_ok=True)
+        raise
+    return {"ok": True, **result}
+
+
+@app.post("/api/slice-jobs")
+def api_create_slice_job(
+    request: Request,
+    file: UploadFile = File(...),
+    uploader: str = Form(""),
+    profile_id: str = Form(...),
+    filament: str = Form(...),
+    quantity: int = Form(1),
+    settings: str = Form("{}"),
+):
+    user = _require_print_access(request)
+    name = Path(file.filename or "model.stl").name
+    suffix = Path(name).suffix.lower()
+    if suffix not in (".stl", ".3mf"):
+        raise HTTPException(400, "Upload an STL or 3MF model")
+    name = _SAFE.sub("_", name)[:120]
+    if not 1 <= quantity <= 100:
+        raise HTTPException(400, "Quantity must be between 1 and 100")
+    try:
+        setting_values = json.loads(settings)
+    except json.JSONDecodeError as e:
+        raise HTTPException(400, "Slice settings must be valid JSON") from e
+    if not isinstance(setting_values, dict):
+        raise HTTPException(400, "Slice settings must be an object")
+
+    slicer = OrcaSlicer()
+    try:
+        profiles = slicer.profiles()
+    except SlicerUnavailable as e:
+        raise HTTPException(503, str(e)) from e
+    except SlicingError as e:
+        raise HTTPException(400, str(e)) from e
+    profile = profiles.get(profile_id)
+    if not profile:
+        raise HTTPException(400, "Choose a configured OrcaSlicer profile")
+    source: Path | None = None
+    try:
+        visible_ids = {option["id"] for option in _orca_profile_options(request)}
+        if profile_id not in visible_ids:
+            raise HTTPException(400, "This profile has no compatible printer available to your account")
+        task_id = uuid.uuid4().hex
+        source_stored = f"{task_id}{suffix}"
+        source = _save_upload(file, source_stored)
+        slicer.command(
+            source, UPLOAD_DIR / f"{task_id}.gcode.3mf", profile, filament,
+            setting_values, quantity,
+        )
+    except HTTPException:
+        if source:
+            source.unlink(missing_ok=True)
+        raise
+    except SlicerUnavailable as e:
+        if source:
+            source.unlink(missing_ok=True)
+        raise HTTPException(503, str(e)) from e
+    except SlicingError as e:
+        if source:
+            source.unlink(missing_ok=True)
+        raise HTTPException(400, str(e)) from e
+
+    token = secrets.token_urlsafe(24)
+    try:
+        db.create_slice_task({
+            "id": task_id,
+            "token": token,
+            "user_id": user["id"] if user else None,
+            "source_name": name,
+            "source_stored": source_stored,
+            "uploader": uploader.strip()[:120],
+            "profile_id": profile_id,
+            "filament": filament,
+            "settings": json.dumps(setting_values),
+            "quantity": quantity,
+            "skip_limits": int(is_admin(request)),
+        })
+    except Exception:
+        source.unlink(missing_ok=True)
+        raise
+    slice_tasks.wake()
+    return {"ok": True, "slice_job_id": task_id, "token": token}
+
+
+@app.get("/api/slice-jobs/{task_id}")
+def api_get_slice_job(request: Request, task_id: str):
+    task = db.get_slice_task(task_id)
+    if not task:
+        raise HTTPException(404, "No such slicing job")
+    user = current_user(request)
+    token = request.headers.get("X-Job-Token", "")
+    if not (is_admin(request) or (user and user["id"] == task["user_id"])
+            or (token and hmac.compare_digest(token, task["token"]))):
+        raise HTTPException(403, "Only the person who submitted this slice can view it")
+    result = {
+        "status": task["status"],
+        "error": task["error"],
+    }
+    if task["status"] == "completed":
+        ids = json.loads(task["result_job_ids"])
+        result.update(
+            job_ids=ids,
+            token=task["result_token"],
+            jobs=[manager.job_view(db.get_job(jid)) for jid in ids],
+        )
+    return result
 
 
 def _own_job(request: Request, jid: int, token: str, statuses=("queued", "draft")) -> dict:
@@ -893,6 +1085,38 @@ def admin(request: Request):
                     for c in db.query("SELECT user_id, provider_uid FROM credentials WHERE provider='password'")}
     gh_logins = {c["user_id"]: c["secret"]
                  for c in db.query("SELECT user_id, secret FROM credentials WHERE provider='github'")}
+    orca_executable_override = db.get_setting("orca_slicer")
+    orca_profiles_dir_override = db.get_setting("orca_profiles_dir")
+    orca_profiles_dir = Path(orca_profiles_dir_override or ORCA_PROFILES_DIR).expanduser().resolve()
+    orca_manifest_path = orca_profiles_dir / "profiles.json"
+    orca_manifest = json.dumps({"profiles": []}, indent=2)
+    orca_profile_files = []
+    orca_status_parts = []
+    profiles_ready = False
+    executable_ready = False
+    try:
+        if orca_manifest_path.is_file():
+            if orca_manifest_path.stat().st_size > 256 * 1024:
+                raise ValueError("profiles.json is too large to edit in the dashboard.")
+            orca_manifest = orca_manifest_path.read_text(encoding="utf-8")
+        orca_profile_files = sorted(
+            path.name for path in orca_profiles_dir.glob("*.json")
+            if path.name != "profiles.json"
+        )
+        profiles = OrcaSlicer().profiles()
+        profiles_ready = bool(profiles)
+        orca_status_parts.append(
+            f"{len(profiles)} profile(s) loaded" if profiles else "No Orca profiles configured"
+        )
+    except (OSError, UnicodeDecodeError, ValueError, SlicingError) as e:
+        orca_status_parts.append(str(e))
+    try:
+        OrcaSlicer().executable_path()
+        executable_ready = True
+        orca_status_parts.append("executable found")
+    except SlicingError as e:
+        orca_status_parts.append(str(e))
+    orca_status = ("Ready · " if profiles_ready and executable_ready else "") + " · ".join(orca_status_parts)
     return tmpl(request, "admin.html",
         printers=printers,
         views=views,
@@ -928,6 +1152,16 @@ def admin(request: Request):
             "registration_default_printer_ids": json.loads(
                 db.get_setting("registration_default_printer_ids", "[]")
             ),
+        },
+        orca={
+            "executable_override": orca_executable_override,
+            "executable_default": ORCA_SLICER,
+            "profiles_dir_override": orca_profiles_dir_override,
+            "profiles_dir_default": str(ORCA_PROFILES_DIR),
+            "profiles_dir": str(orca_profiles_dir),
+            "manifest": orca_manifest,
+            "profile_files": orca_profile_files,
+            "status": orca_status,
         },
         quiet={
             "enabled": db.get_setting("quiet_hours_enabled", "0") == "1",
@@ -1408,6 +1642,127 @@ def admin_save_settings(request: Request, require_login_to_print: str = Form("")
                    json.dumps(sorted(set(registration_default_printer_ids))))
     audit(request, "Saved settings")
     flash(request, "Settings saved.")
+    return back()
+
+
+def _atomic_write(path: Path, content: bytes):
+    fd, temp_name = tempfile.mkstemp(prefix=".orca-", dir=path.parent)
+    temp_path = Path(temp_name)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp_path, path)
+    finally:
+        temp_path.unlink(missing_ok=True)
+
+
+@app.post("/admin/orca")
+def admin_save_orca(
+    request: Request,
+    slicer_executable: str = Form(""),
+    profile_directory: str = Form(""),
+    profiles_manifest: str = Form("{}"),
+    profile_files: list[UploadFile] = File(default=[]),
+):
+    require_admin(request)
+    executable_override = slicer_executable.strip()
+    directory_override = profile_directory.strip()
+    if directory_override:
+        candidate = Path(directory_override).expanduser()
+        if not candidate.is_absolute():
+            flash(request, "The Orca profile directory must be an absolute server path.", "error")
+            return back()
+        profiles_dir = candidate.resolve()
+    else:
+        profiles_dir = ORCA_PROFILES_DIR
+
+    try:
+        manifest_data = json.loads(profiles_manifest)
+    except json.JSONDecodeError as e:
+        flash(request, f"Invalid profiles.json: {e.msg}.", "error")
+        return back()
+    if not isinstance(manifest_data, dict) or not isinstance(manifest_data.get("profiles"), list):
+        flash(request, "profiles.json must contain a 'profiles' list.", "error")
+        return back()
+    if len(profiles_manifest.encode("utf-8")) > 256 * 1024:
+        flash(request, "profiles.json must be smaller than 256 KB.", "error")
+        return back()
+    if len(profile_files) > 20:
+        flash(request, "Upload no more than 20 profile JSON files at once.", "error")
+        return back()
+
+    uploaded: dict[str, bytes] = {}
+    uploaded_names: set[str] = set()
+    total_size = 0
+    for profile_file in profile_files:
+        filename = profile_file.filename or ""
+        if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*\.json", filename, re.IGNORECASE)
+                or filename.lower() == "profiles.json"):
+            flash(request, "Profile uploads must use simple .json filenames (profiles.json is reserved).", "error")
+            return back()
+        if filename.casefold() in uploaded_names:
+            flash(request, f"Duplicate profile filename: {filename}.", "error")
+            return back()
+        uploaded_names.add(filename.casefold())
+        content = profile_file.file.read(5 * 1024 * 1024 + 1)
+        total_size += len(content)
+        if len(content) > 5 * 1024 * 1024 or total_size > 20 * 1024 * 1024:
+            flash(request, "Profile JSON uploads are limited to 5 MB each and 20 MB total.", "error")
+            return back()
+        try:
+            profile_json = json.loads(content.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as e:
+            flash(request, f"{filename} must contain valid UTF-8 JSON: {e}.", "error")
+            return back()
+        if not isinstance(profile_json, dict):
+            flash(request, f"{filename} must contain a JSON object.", "error")
+            return back()
+        uploaded[filename] = content
+
+    try:
+        if executable_override:
+            executable_override = OrcaSlicer(
+                executable_override, profiles_dir
+            ).executable_path()
+        profiles_dir.mkdir(parents=True, exist_ok=True)
+        root = profiles_dir.resolve()
+        manifest_path = root / "profiles.json"
+        targets = {manifest_path: profiles_manifest.encode("utf-8")}
+        targets.update({root / name: content for name, content in uploaded.items()})
+        if any(path.resolve().parent != root for path in targets):
+            raise ProfileError("Profile files must stay directly inside the configured profile directory.")
+        backups = {
+            path: path.read_bytes() if path.is_file() else None
+            for path in targets
+        }
+        try:
+            for path, content in targets.items():
+                _atomic_write(path, content)
+            load_profiles(root)
+        except (OSError, ProfileError, UnicodeDecodeError, json.JSONDecodeError) as e:
+            for path, original in backups.items():
+                if original is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    _atomic_write(path, original)
+            raise e
+    except (OSError, ProfileError, SlicerUnavailable) as e:
+        flash(request, f"Orca configuration was not saved: {e}", "error")
+        return back()
+
+    if executable_override:
+        db.set_setting("orca_slicer", executable_override)
+    else:
+        db.clear_setting("orca_slicer")
+    if directory_override:
+        db.set_setting("orca_profiles_dir", str(root))
+    else:
+        db.clear_setting("orca_profiles_dir")
+    audit(request, "Saved OrcaSlicer configuration",
+          f"{len(manifest_data['profiles'])} profile(s), {len(uploaded)} uploaded file(s)")
+    flash(request, "OrcaSlicer configuration saved.")
     return back()
 
 

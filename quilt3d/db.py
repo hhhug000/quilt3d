@@ -51,6 +51,27 @@ CREATE TABLE IF NOT EXISTS jobs (
 );
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status, position);
 
+CREATE TABLE IF NOT EXISTS slice_tasks (
+    id              TEXT PRIMARY KEY,
+    token           TEXT NOT NULL,
+    user_id         INTEGER,
+    source_name     TEXT NOT NULL,
+    source_stored   TEXT NOT NULL,
+    uploader        TEXT NOT NULL DEFAULT '',
+    profile_id      TEXT NOT NULL,
+    filament        TEXT NOT NULL,
+    settings        TEXT NOT NULL DEFAULT '{}',
+    quantity        INTEGER NOT NULL DEFAULT 1,
+    skip_limits     INTEGER NOT NULL DEFAULT 0,
+    status          TEXT NOT NULL DEFAULT 'pending',
+    error           TEXT NOT NULL DEFAULT '',
+    result_job_ids  TEXT NOT NULL DEFAULT '[]',
+    result_token    TEXT NOT NULL DEFAULT '',
+    created_at      REAL NOT NULL,
+    updated_at      REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS slice_tasks_status ON slice_tasks(status, created_at);
+
 CREATE TABLE IF NOT EXISTS quota_usage (
     id            INTEGER PRIMARY KEY,
     job_id        INTEGER NOT NULL,
@@ -182,6 +203,7 @@ MIGRATIONS = {
     "jobs": {"ams_mapping": "TEXT", "edit_token": "TEXT NOT NULL DEFAULT ''",
              "user_id": "INTEGER REFERENCES users(id) ON DELETE SET NULL",
              "slot_usage": "TEXT"},
+    "slice_tasks": {"skip_limits": "INTEGER NOT NULL DEFAULT 0"},
     "users": {"can_print": "INTEGER NOT NULL DEFAULT 1", "limits": "TEXT NOT NULL DEFAULT '{}'"},
 }
 
@@ -324,6 +346,55 @@ def add_jobs(jobs: list[dict], conn=None) -> list[int]:
 
 def add_job(**fields) -> int:
     return add_jobs([fields])[0]
+
+
+def create_slice_task(fields: dict) -> str:
+    now = time.time()
+    fields = {"created_at": now, "updated_at": now, **fields}
+    cols = ", ".join(fields)
+    marks = ",".join("?" * len(fields))
+    with tx() as c:
+        c.execute(f"INSERT INTO slice_tasks({cols}) VALUES ({marks})", tuple(fields.values()))
+    return fields["id"]
+
+
+def get_slice_task(task_id: str) -> dict | None:
+    return one("SELECT * FROM slice_tasks WHERE id=?", (task_id,))
+
+
+def claim_slice_task() -> dict | None:
+    with tx() as c:
+        row = c.execute(
+            "SELECT * FROM slice_tasks WHERE status='pending' ORDER BY created_at LIMIT 1"
+        ).fetchone()
+        if not row:
+            return None
+        c.execute(
+            "UPDATE slice_tasks SET status='processing', updated_at=? WHERE id=? AND status='pending'",
+            (time.time(), row["id"]),
+        )
+        return dict(c.execute("SELECT * FROM slice_tasks WHERE id=?", (row["id"],)).fetchone())
+
+
+def update_slice_task(task_id: str, conn=None, **fields):
+    fields["updated_at"] = time.time()
+    cols = ", ".join(f"{key}=?" for key in fields)
+    if conn is not None:
+        conn.execute(f"UPDATE slice_tasks SET {cols} WHERE id=?", (*fields.values(), task_id))
+    else:
+        execute(f"UPDATE slice_tasks SET {cols} WHERE id=?", (*fields.values(), task_id))
+
+
+def recover_slice_tasks():
+    with tx() as c:
+        interrupted = [dict(row) for row in c.execute(
+            "SELECT id, source_stored FROM slice_tasks WHERE status='processing'"
+        )]
+        c.execute(
+            "UPDATE slice_tasks SET status='failed', error=?, updated_at=? WHERE status='processing'",
+            ("Slicing was interrupted by an application restart. Please submit it again.", time.time()),
+        )
+    return interrupted
 
 
 def update_job(jid: int, **fields):
@@ -571,6 +642,10 @@ def get_setting(key: str, default: str = "") -> str:
 def set_setting(key: str, value: str):
     execute("INSERT INTO settings(key, value) VALUES (?,?)"
             " ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
+
+
+def clear_setting(key: str):
+    execute("DELETE FROM settings WHERE key=?", (key,))
 
 
 # ---- quiet hours ----------------------------------------------------------

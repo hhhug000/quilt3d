@@ -11,6 +11,8 @@ THUMB_DIR = DATA_DIR / "thumbs"
 DB_PATH = DATA_DIR / "quilt3d.db"
 
 MAX_UPLOAD_MB = int(os.environ.get("QUILT_MAX_UPLOAD_MB", "512"))
+ORCA_SLICER = os.environ.get("QUILT_ORCA_SLICER", "").strip()
+ORCA_PROFILES_DIR = Path(os.environ.get("QUILT_ORCA_PROFILES_DIR", DATA_DIR / "orca-profiles")).resolve()
 
 for d in (DATA_DIR, UPLOAD_DIR, THUMB_DIR):
     d.mkdir(parents=True, exist_ok=True)

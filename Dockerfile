@@ -1,15 +1,42 @@
-FROM python:3.13-slim
+FROM python:3.13-slim AS orca-runtime
+
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg libopengl0 libsm6 libwebkit2gtk-4.1-0 && rm -rf /var/lib/apt/lists/*
+
+FROM orca-runtime AS orca-build
+
+ARG TARGETARCH
+ARG ORCA_VERSION=2.5.3
+
+WORKDIR /tmp/orca
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+RUN set -eux; \
+    case "$TARGETARCH" in \
+      amd64) asset_arch="" ;; \
+      arm64) asset_arch="_aarch64" ;; \
+      *) echo "Unsupported OrcaSlicer architecture: $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    asset="OrcaSlicer_Linux_AppImage_Ubuntu2404${asset_arch}_V${ORCA_VERSION}.AppImage"; \
+    curl -fsSL "https://github.com/OrcaSlicer/OrcaSlicer/releases/download/v${ORCA_VERSION}/${asset}" -o orca.AppImage; \
+    chmod +x orca.AppImage; \
+    ./orca.AppImage --appimage-extract; \
+    mv squashfs-root /opt/orcaslicer; \
+    printf 'OrcaSlicer %s is licensed under AGPL-3.0. Source and license: https://github.com/OrcaSlicer/OrcaSlicer/tree/v%s\n' \
+      "$ORCA_VERSION" "$ORCA_VERSION" > /opt/orcaslicer/UPSTREAM-LICENSE.txt; \
+    /opt/orcaslicer/AppRun --help >/dev/null
+
+FROM orca-runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    QUILT_DATA_DIR=/data
+    QUILT_DATA_DIR=/data \
+    QUILT_ORCA_SLICER=/opt/orcaslicer/AppRun
 
 WORKDIR /app
-# ffmpeg is only needed for X1/H2/P2-series cameras (RTSP).
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
+COPY --from=orca-build /opt/orcaslicer /opt/orcaslicer
 COPY quilt3d ./quilt3d
 
 RUN useradd --system --uid 1000 quilt && mkdir -p /data && chown quilt /data

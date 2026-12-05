@@ -370,6 +370,9 @@ label.check { display: inline-flex; align-items: center; gap: 12px; cursor: poin
 .drop:hover, .drop.over { background: color-mix(in srgb, var(--primary) 12%, var(--sc-high)); outline-color: var(--primary); }
 .drop.has { outline-style: solid; outline-color: var(--primary); }
 .drop input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+#orca-settings { display: flex; flex-direction: column; gap: 16px; }
+#orca-settings small { color: var(--on-surface-var); font-size: 12px; font-weight: 400; }
 .progress { height: 6px; background: var(--sc-highest); border-radius: 3px; overflow: hidden; }
 .progress i { display: block; height: 100%; width: 0; background: var(--primary); transition: width .4s var(--spring-soft); border-radius: 3px; }
 .how { margin: 0; padding-left: 20px; font-size: 13px; color: var(--on-surface-var); line-height: 1.7; }

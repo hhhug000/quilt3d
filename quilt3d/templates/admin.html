@@ -166,6 +166,45 @@
   </div>
 
   <div class="panel">
+    <form method="post" action="/admin/orca" enctype="multipart/form-data" class="admin-settings-form">
+      <div class="admin-card-title">
+        <span class="material-symbols-rounded">view_in_ar</span>
+        <div><h3>OrcaSlicer</h3>
+          <p>Configure the headless slicer and the printer, process, and material profiles available on the upload page.</p></div>
+        <span class="chip {{ 'ok' if orca.status.startswith('Ready') else 'ghost' }}">{{ orca.status }}</span>
+      </div>
+      <div class="admin-setting-options">
+        <label class="field"><span>OrcaSlicer executable path or command</span>
+          <input type="text" name="slicer_executable" value="{{ orca.executable_override }}"
+                 autocomplete="off" placeholder="Blank uses QUILT_ORCA_SLICER">
+          <small class="muted">Server-side path, for example /opt/orcaslicer/AppRun. Current environment default: {{ orca.executable_default or 'not set' }}. Blank clears the dashboard override.</small>
+        </label>
+        <label class="field"><span>Profile directory</span>
+          <input type="text" name="profile_directory" value="{{ orca.profiles_dir_override }}"
+                 autocomplete="off" placeholder="{{ orca.profiles_dir_default }}">
+          <small class="muted">Absolute server path. Blank uses the environment default: {{ orca.profiles_dir_default }}. Keep this directory on durable storage.</small>
+        </label>
+        <label class="field"><span>profiles.json manifest</span>
+          <textarea name="profiles_manifest" rows="14" spellcheck="false" required>{{ orca.manifest }}</textarea>
+          <small class="muted">Each profile maps an ID and printer model to relative machine, process, and filament JSON filenames.</small>
+        </label>
+        <label class="field"><span>Upload Orca profile JSON files</span>
+          <input type="file" name="profile_files" accept=".json,application/json" multiple>
+          <small class="muted">Files are validated as JSON objects and saved in the profile directory root. Maximum 5 MB each, 20 MB total.</small>
+        </label>
+        <div>
+          <span class="muted small">JSON files in the profile directory</span>
+          <p class="hint">{{ orca.profile_files|join(', ') if orca.profile_files else 'No profile JSON files found.' }}</p>
+        </div>
+      </div>
+      <div class="admin-settings-footer">
+        <p class="muted small">Changes affect new slice requests. Existing queued jobs keep their sliced files.</p>
+        <button class="btn primary">Save OrcaSlicer configuration</button>
+      </div>
+    </form>
+  </div>
+
+  <div class="panel">
     <form method="post" action="/admin/github" class="admin-settings-form">
       <div class="admin-card-title">
         <span class="material-symbols-rounded">deployed_code</span>
