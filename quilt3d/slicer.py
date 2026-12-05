@@ -2,6 +2,7 @@
 
 import json
 import math
+import re
 import shutil
 import subprocess
 import tempfile
@@ -9,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import db
-from .config import ORCA_PROFILES_DIR, ORCA_SLICER
+from .config import ORCA_CONFIG_DIR, ORCA_PROFILES_DIR, ORCA_SLICER
 
 
 class SlicingError(RuntimeError):
@@ -22,6 +23,9 @@ class SlicerUnavailable(SlicingError):
 
 class ProfileError(SlicingError):
     pass
+
+
+_G92_E0 = re.compile(r"(?m)^[ \t]*G92[ \t]*E(?:0(?:\.0*)?|\.0+)[ \t]*(?:;.*)?$")
 
 
 @dataclass(frozen=True)
@@ -46,6 +50,81 @@ def _profile_file(root: Path, value: object, field: str) -> Path:
     if not path.is_relative_to(root) or not path.is_file():
         raise ProfileError(f"Profile file '{field}' is missing or outside the profile directory")
     return path
+
+
+def _typed_preset_copy(path: Path, preset_type: str, destination: Path) -> Path:
+    try:
+        preset = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as e:
+        raise ProfileError(f"Could not read Orca preset '{path.name}': {e}") from e
+    if not isinstance(preset, dict):
+        raise ProfileError(f"Orca preset '{path.name}' must contain a JSON object")
+    actual_type = preset.get("type")
+    if actual_type is None:
+        preset["type"] = preset_type
+    elif actual_type != preset_type:
+        raise ProfileError(
+            f"Orca preset '{path.name}' has type '{actual_type}', expected '{preset_type}'"
+        )
+    preset.setdefault("from", "User")
+    gcode_flavor = preset.get("gcode_flavor")
+    if (
+        preset_type == "machine"
+        and preset.get("use_relative_e_distances") in (True, 1, "1")
+        and gcode_flavor in ("marlin", "marlin_legacy")
+    ):
+        before_layer_change = preset.get("before_layer_change_gcode", "")
+        layer_change = preset.get("layer_change_gcode", "")
+        if not isinstance(before_layer_change, str) or not isinstance(layer_change, str):
+            raise ProfileError(
+                f"Orca preset '{path.name}' has invalid layer-change G-code"
+            )
+        if not _G92_E0.search(before_layer_change) and not _G92_E0.search(layer_change):
+            preset["layer_change_gcode"] = (
+                f"G92 E0\n{layer_change}" if layer_change else "G92 E0"
+            )
+    try:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(json.dumps(preset), encoding="utf-8")
+    except OSError as e:
+        raise SlicingError(f"Could not prepare Orca preset '{path.name}': {e}") from e
+    return destination
+
+
+def _orca_resource_profiles(executable: str) -> Path | None:
+    executable_path = Path(executable).resolve()
+    for root in (executable_path.parent, executable_path.parent.parent):
+        candidate = root / "resources" / "profiles"
+        if candidate.is_dir():
+            return candidate
+    return None
+
+
+def _copy_system_profiles(source: Path, destination: Path) -> None:
+    if not source.is_dir():
+        return
+    for cache in source.glob("*.opc"):
+        shutil.copy2(cache, destination / cache.name)
+    for manifest in source.glob("*.json"):
+        vendor_dir = source / manifest.stem
+        if not vendor_dir.is_dir():
+            continue
+        shutil.copy2(manifest, destination / manifest.name)
+        shutil.copytree(vendor_dir, destination / vendor_dir.name, dirs_exist_ok=True)
+
+
+def _prepare_datadir(datadir: Path, persistent_datadir: Path, resource_profiles: Path | None) -> None:
+    try:
+        for root in (persistent_datadir, datadir):
+            for name in ("system", "user", "ota"):
+                (root / name).mkdir(parents=True, exist_ok=True)
+        for name in ("machine", "process", "filament"):
+            (datadir / "user" / "default" / name).mkdir(parents=True, exist_ok=True)
+        _copy_system_profiles(persistent_datadir / "system", datadir / "system")
+        if resource_profiles is not None:
+            _copy_system_profiles(resource_profiles, datadir / "system")
+    except OSError as e:
+        raise SlicingError(f"Could not initialize OrcaSlicer data directory '{datadir}': {e}") from e
 
 
 def load_profiles(directory: Path = ORCA_PROFILES_DIR) -> dict[str, OrcaProfile]:
@@ -92,10 +171,24 @@ def load_profiles(directory: Path = ORCA_PROFILES_DIR) -> dict[str, OrcaProfile]
 
 _NUMBER_SETTINGS = {
     "layer_height": (0.05, 1.0),
+    "initial_layer_print_height": (0.05, 1.0),
     "sparse_infill_density": (0.0, 100.0),
+    "brim_width": (0.0, 20.0),
+    "outer_wall_speed": (1.0, 500.0),
 }
 _INTEGER_SETTINGS = {"wall_loops": (1, 10)}
 _BOOLEAN_SETTINGS = {"enable_support"}
+_ENUM_SETTINGS = {
+    "sparse_infill_pattern": {
+        "grid", "gyroid", "cubic", "honeycomb", "rectilinear", "lightning",
+    },
+    "support_type": {"normal(auto)", "tree(auto)", "tree(manual)", "normal(manual)"},
+}
+_ROTATION_SETTINGS = {
+    "rotation_x": "--rotate-x",
+    "rotation_y": "--rotate-y",
+    "rotation_z": "--rotate",
+}
 
 
 def _setting_overrides(settings: dict | None) -> list[str]:
@@ -124,6 +217,18 @@ def _setting_overrides(settings: dict | None) -> list[str]:
             if not isinstance(value, bool):
                 raise SlicingError(f"'{key}' must be true or false")
             args.append(f"{flag}={int(value)}")
+        elif key in _ENUM_SETTINGS:
+            if not isinstance(value, str) or value not in _ENUM_SETTINGS[key]:
+                raise SlicingError(f"Unsupported value for '{key}'")
+            args.append(f"{flag}={value}")
+        elif key in _ROTATION_SETTINGS:
+            try:
+                number = float(value)
+            except (TypeError, ValueError, OverflowError) as e:
+                raise SlicingError(f"'{key}' must be a finite angle") from e
+            if isinstance(value, bool) or not math.isfinite(number) or not -360 <= number <= 360:
+                raise SlicingError(f"'{key}' must be between -360 and 360 degrees")
+            args.append(f"{_ROTATION_SETTINGS[key]}={number:g}")
         else:
             raise SlicingError(f"Unsupported slice setting '{key}'")
     return args
@@ -143,6 +248,7 @@ class OrcaSlicer:
             db.get_setting("orca_profiles_dir", str(ORCA_PROFILES_DIR))
         )
         self.profiles_dir = configured_dir.expanduser().resolve()
+        self.datadir = ORCA_CONFIG_DIR.resolve()
         self.timeout = timeout
 
     def executable_path(self) -> str:
@@ -167,6 +273,7 @@ class OrcaSlicer:
         filament: str,
         settings: dict | None = None,
         quantity: int = 1,
+        datadir: Path | None = None,
     ) -> list[str]:
         source = source.resolve(strict=True)
         output = output.resolve()
@@ -184,6 +291,8 @@ class OrcaSlicer:
             raise ProfileError(f"Filament '{filament}' is not configured for '{profile.id}'") from e
         return [
             self.executable_path(),
+            "--datadir",
+            str(datadir.resolve() if datadir is not None else self.datadir),
             *([str(source)] * quantity),
             "--load-settings",
             f"{profile.process_settings};{profile.machine_settings}",
@@ -213,33 +322,65 @@ class OrcaSlicer:
         except KeyError as e:
             raise ProfileError(f"Unknown OrcaSlicer profile '{profile_id}'") from e
         output.parent.mkdir(parents=True, exist_ok=True)
-        command = self.command(source, output, profile, filament, settings, quantity)
-        with tempfile.TemporaryFile() as logs:
-            try:
-                result = subprocess.run(
-                    command,
-                    cwd=output.parent,
-                    stdin=subprocess.DEVNULL,
-                    stdout=logs,
-                    stderr=subprocess.STDOUT,
-                    timeout=self.timeout,
-                    check=False,
-                )
-            except subprocess.TimeoutExpired as e:
+        with tempfile.TemporaryDirectory(prefix="quilt-orca-presets-") as preset_root:
+            preset_root = Path(preset_root)
+            datadir = preset_root / "config"
+            _prepare_datadir(
+                datadir,
+                self.datadir,
+                _orca_resource_profiles(self.executable_path()),
+            )
+            prepared_profile = OrcaProfile(
+                id=profile.id,
+                printer_model_id=profile.printer_model_id,
+                machine_settings=_typed_preset_copy(
+                    profile.machine_settings,
+                    "machine",
+                    datadir / "user" / "default" / "machine" / profile.machine_settings.name,
+                ),
+                process_settings=_typed_preset_copy(
+                    profile.process_settings,
+                    "process",
+                    datadir / "user" / "default" / "process" / profile.process_settings.name,
+                ),
+                filaments={
+                    name: _typed_preset_copy(
+                        path,
+                        "filament",
+                        datadir / "user" / "default" / "filament" / f"{index}-{path.name}",
+                    )
+                    for index, (name, path) in enumerate(profile.filaments.items())
+                },
+            )
+            command = self.command(
+                source, output, prepared_profile, filament, settings, quantity, datadir
+            )
+            with tempfile.TemporaryFile() as logs:
+                try:
+                    result = subprocess.run(
+                        command,
+                        cwd=output.parent,
+                        stdin=subprocess.DEVNULL,
+                        stdout=logs,
+                        stderr=subprocess.STDOUT,
+                        timeout=self.timeout,
+                        check=False,
+                    )
+                except subprocess.TimeoutExpired as e:
+                    logs.seek(0, 2)
+                    logs.seek(max(0, logs.tell() - 4000))
+                    details = logs.read().decode("utf-8", "replace").strip()
+                    output.unlink(missing_ok=True)
+                    raise SlicingError(
+                        f"OrcaSlicer exceeded the {self.timeout}s time limit"
+                        + (f":\n{details}" if details else "")
+                    ) from e
+                except OSError as e:
+                    output.unlink(missing_ok=True)
+                    raise SlicerUnavailable(f"Could not start OrcaSlicer: {e}") from e
                 logs.seek(0, 2)
                 logs.seek(max(0, logs.tell() - 4000))
-                details = logs.read().decode("utf-8", "replace").strip()
-                output.unlink(missing_ok=True)
-                raise SlicingError(
-                    f"OrcaSlicer exceeded the {self.timeout}s time limit"
-                    + (f":\n{details}" if details else "")
-                ) from e
-            except OSError as e:
-                output.unlink(missing_ok=True)
-                raise SlicerUnavailable(f"Could not start OrcaSlicer: {e}") from e
-            logs.seek(0, 2)
-            logs.seek(max(0, logs.tell() - 4000))
-            log_output = logs.read().decode("utf-8", "replace")
+                log_output = logs.read().decode("utf-8", "replace")
         if result.returncode:
             output.unlink(missing_ok=True)
             details = log_output.strip()

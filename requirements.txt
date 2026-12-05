@@ -7,3 +7,5 @@ itsdangerous>=2.2
 paho-mqtt>=2.1
 segno>=1.6
 cryptography>=42
+trimesh>=4.5
+fast-simplification>=0.2.0

@@ -663,16 +663,22 @@ const form = $("#upload");
 if (form) {
   const drop = $("#drop"), fileInput = form.file;
   const mode = $("#upload-mode"), orcaSettings = $("#orca-settings");
+  const previewPanel = $("#slicer-preview-panel"), uploadSteps = $("#upload-steps");
   const profiles = JSON.parse($("#orca-profiles").textContent || "[]");
   const profileSelect = $("#orca-profile"), filamentSelect = $("#orca-filament");
   const button = form.querySelector("button[type=submit]");
   const bar = $("#upload-progress");
+  const heading = $("#upload-heading");
   const taskStorageKey = "quilt3d-slice-task";
 
   function syncMode() {
     const slicing = mode.value === "orca";
+    document.body.classList.toggle("orca-upload-active", slicing);
     orcaSettings.hidden = !slicing;
+    previewPanel.hidden = !slicing;
+    uploadSteps.hidden = slicing;
     fileInput.accept = slicing ? ".stl,.3mf" : ".3mf";
+    heading.textContent = slicing ? "Slice a model" : "Choose file";
     $("#drop-name").textContent = fileInput.files.length
       ? fileInput.files[0].name : slicing ? "Drop an STL or 3MF model here" : "Drop a .gcode.3mf here";
     button.textContent = slicing ? "Slice model & choose printer" : "Choose printer & filament";
@@ -700,7 +706,10 @@ if (form) {
   ["dragleave", "drop"].forEach((e) => drop.addEventListener(e, () => drop.classList.remove("over")));
   drop.addEventListener("drop", (ev) => {
     ev.preventDefault();
-    if (ev.dataTransfer.files.length) { fileInput.files = ev.dataTransfer.files; showFile(); }
+    if (ev.dataTransfer.files.length) {
+      fileInput.files = ev.dataTransfer.files;
+      fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+    }
   });
 
   function acceptQueuedJobs(data) {
@@ -710,6 +719,7 @@ if (form) {
     form.uploader.value = "";
     showFile();
     drafts = data.jobs.slice();
+    fileInput.dispatchEvent(new Event("change", { bubbles: true }));
     draftTotal = drafts.length;
     if (drafts.length) openJobDialog(drafts.shift(), true);
     else toast("Slicing finished, but no printable plates were found", true);
@@ -788,7 +798,10 @@ if (form) {
       for (const input of form.querySelectorAll("[data-setting]")) {
         if (input.dataset.setting === "enable_support") {
           if (input.value !== "") settings[input.dataset.setting] = input.value === "1";
-        } else if (input.value !== "") settings[input.dataset.setting] = Number(input.value);
+        } else if (input.value !== "") {
+          settings[input.dataset.setting] = ["support_type", "sparse_infill_pattern"].includes(input.dataset.setting)
+            ? input.value : Number(input.value);
+        }
       }
       data.set("quantity", $("#orca-quantity").value);
       data.set("settings", JSON.stringify(settings));

@@ -5,7 +5,7 @@
 <div class="page-head">
   <span class="eyebrow">Upload</span>
   <h1>Add a print</h1>
-  <p>Upload a sliced plate or slice a model here with OrcaSlicer</p>
+  <p>Upload a sliced plate or slice a model here</p>
 </div>
 
 {% if require_login and not user %}
@@ -18,12 +18,13 @@
   <form class="panel add" id="upload">
     <div class="add-head">
       <span class="material-symbols-rounded">upload_file</span>
-      <h2>Choose file</h2>
+      <h2 id="upload-heading">Choose file</h2>
     </div>
-    <label class="field"><span>Upload type</span>
+    <label id="upload-mode-field" class="field">
+      <span>Upload type</span>
       <select id="upload-mode">
         <option value="sliced">Already sliced (.gcode.3mf)</option>
-        <option value="orca" {% if not orca_profiles %}disabled{% endif %}>Slice with OrcaSlicer</option>
+        <option value="orca" {% if not orca_profiles %}disabled{% endif %}>Slice with Quilt</option>
       </select>
     </label>
     <label class="drop" id="drop">
@@ -32,57 +33,130 @@
       <b id="drop-name">Drop a .gcode.3mf here</b>
       <span id="drop-hint">or click to choose a file</span>
     </label>
-    <div id="orca-settings" hidden>
-      <label class="field"><span>Printer profile</span>
-        <select name="profile_id" id="orca-profile">
-          {% for profile in orca_profiles %}
-          <option value="{{ profile.id }}">{{ profile.id }} — {{ profile.model }}</option>
-          {% endfor %}
-        </select>
-      </label>
-      <label class="field"><span>Material</span>
-        <select name="filament" id="orca-filament"></select>
-      </label>
-      <label class="field"><span>Total quantity</span>
-        <input type="number" id="orca-quantity" min="1" max="100" step="1" value="1">
-        <small>OrcaSlicer will arrange copies across as few plates as it can.</small>
-      </label>
-      <div class="settings-grid">
-        <label class="field"><span>Layer height (mm)</span>
-          <input type="number" data-setting="layer_height" min="0.05" max="1" step="0.01" placeholder="Profile default">
-        </label>
-        <label class="field"><span>Infill (%)</span>
-          <input type="number" data-setting="sparse_infill_density" min="0" max="100" step="1" placeholder="Profile default">
-        </label>
-        <label class="field"><span>Wall loops</span>
-          <input type="number" data-setting="wall_loops" min="1" max="10" step="1" placeholder="Profile default">
-        </label>
-        <label class="field"><span>Supports</span>
-          <select data-setting="enable_support">
-            <option value="">Profile default</option>
-            <option value="1">Enabled</option>
-            <option value="0">Disabled</option>
+    <div id="orca-settings" class="orca-controls" hidden>
+      <div class="orca-profile-grid">
+        <label class="field"><span>Printer profile</span>
+          <select name="profile_id" id="orca-profile">
+            {% for profile in orca_profiles %}
+            <option value="{{ profile.id }}">{{ profile.id }} — {{ profile.model }}</option>
+            {% endfor %}
           </select>
         </label>
+        <label class="field"><span>Filament</span>
+          <select name="filament" id="orca-filament"></select>
+        </label>
       </div>
+      <label class="field"><span>Total quantity</span>
+        <input type="number" id="orca-quantity" min="1" max="100" step="1" value="1">
+        <small>Quilt arranges copies across as few plates as possible.</small>
+      </label>
+      <details class="slicer-settings-group">
+        <summary>Quality</summary>
+        <div class="settings-grid">
+          <label class="field"><span>Layer height (mm)</span>
+            <input type="number" data-setting="layer_height" min="0.05" max="1" step="0.01" placeholder="Profile default">
+          </label>
+          <label class="field"><span>First layer height (mm)</span>
+            <input type="number" data-setting="initial_layer_print_height" min="0.05" max="1" step="0.01" placeholder="Profile default">
+          </label>
+          <label class="field"><span>Outer wall speed (mm/s)</span>
+            <input type="number" data-setting="outer_wall_speed" min="1" max="500" step="1" placeholder="Profile default">
+          </label>
+        </div>
+      </details>
+      <details class="slicer-settings-group">
+        <summary>Strength</summary>
+        <div class="settings-grid">
+          <label class="field"><span>Infill density (%)</span>
+            <input type="number" data-setting="sparse_infill_density" min="0" max="100" step="1" placeholder="Profile default">
+          </label>
+          <label class="field"><span>Infill pattern</span>
+            <select data-setting="sparse_infill_pattern">
+              <option value="">Profile default</option>
+              <option value="grid">Grid</option>
+              <option value="gyroid">Gyroid</option>
+              <option value="cubic">Cubic</option>
+              <option value="honeycomb">Honeycomb</option>
+              <option value="rectilinear">Rectilinear</option>
+              <option value="lightning">Lightning</option>
+            </select>
+          </label>
+          <label class="field"><span>Wall loops</span>
+            <input type="number" data-setting="wall_loops" min="1" max="10" step="1" placeholder="Profile default">
+          </label>
+        </div>
+      </details>
+      <details class="slicer-settings-group">
+        <summary>Supports &amp; adhesion</summary>
+        <div class="settings-grid">
+          <label class="field"><span>Supports</span>
+            <select data-setting="enable_support">
+              <option value="">Profile default</option>
+              <option value="1">Enabled</option>
+              <option value="0">Disabled</option>
+            </select>
+          </label>
+          <label class="field"><span>Support type</span>
+            <select data-setting="support_type">
+              <option value="">Profile default</option>
+              <option value="tree(auto)">Tree (auto)</option>
+              <option value="normal(auto)">Normal (auto)</option>
+              <option value="tree(manual)">Tree (manual)</option>
+              <option value="normal(manual)">Normal (manual)</option>
+            </select>
+          </label>
+          <label class="field"><span>Brim width (mm)</span>
+            <input type="number" data-setting="brim_width" min="0" max="20" step="0.5" placeholder="Profile default">
+          </label>
+        </div>
+      </details>
     </div>
-    <label class="field"><span>Description</span>
+    <label class="field" id="upload-description-field"><span>Description</span>
       <input type="text" name="uploader" maxlength="120" placeholder="What is it? e.g. Phone stand for Sam">
     </label>
     <input type="hidden" name="draft" value="1">
-    <div class="progress hidden" id="upload-progress"><i></i></div>
     {% if orca_error %}<p class="hint" id="orca-error">{{ orca_error }}</p>{% endif %}
-    <button class="btn primary go" type="submit">Choose printer &amp; filament</button>
+    <div class="progress hidden" id="upload-progress"><i></i></div>
+    <button class="btn primary go" id="upload-submit" type="submit">Choose printer &amp; filament</button>
   </form>
 
-  <div class="panel upload-steps">
+  <section class="panel slicer-preview-panel" id="slicer-preview-panel" hidden>
+    <div class="slicer-preview-head">
+      <div><h2>Plate preview</h2><p>Drag to orbit · right-drag to pan · scroll to zoom</p></div>
+      <span id="preview-status" class="muted small">Choose an STL or 3MF to preview</span>
+    </div>
+    <div class="preview-viewport">
+      <canvas id="model-preview" aria-label="Interactive 3D print plate preview"></canvas>
+      <div id="preview-empty" class="preview-empty">Choose an STL or 3MF model to preview.</div>
+      <div class="orientation-gizmo" aria-label="Model rotation gizmo">
+        <span>Drag to rotate · click for 90°</span>
+        <button type="button" class="axis-x" data-gizmo-axis="x" aria-label="Rotate model around X axis">X</button>
+        <button type="button" class="axis-y" data-gizmo-axis="y" aria-label="Rotate model around Y axis">Y</button>
+        <button type="button" class="axis-z" data-gizmo-axis="z" aria-label="Rotate model around Z axis">Z</button>
+      </div>
+    </div>
+    <div class="orientation-controls">
+      {% for axis in ['x', 'y', 'z'] %}
+      <div class="orientation-axis">
+        <label for="rotation-{{ axis }}">{{ axis|upper }}</label>
+        <button type="button" data-rotate-axis="{{ axis }}" data-rotate-step="-90" aria-label="Rotate {{ axis|upper }} -90 degrees">−90°</button>
+        <input id="rotation-{{ axis }}" data-setting="rotation_{{ axis }}" type="number" min="-360" max="360" step="1" value="0">
+        <button type="button" data-rotate-axis="{{ axis }}" data-rotate-step="90" aria-label="Rotate {{ axis|upper }} 90 degrees">+90°</button>
+      </div>
+      {% endfor %}
+      <button type="button" class="btn" id="reset-orientation">Reset rotation</button>
+      <button type="button" class="btn" id="reset-view">Reset view</button>
+    </div>
+  </section>
+
+  <div class="panel upload-steps" id="upload-steps">
     <div class="add-head">
       <span class="material-symbols-rounded">help</span>
       <h2>How it works</h2>
     </div>
     <ol class="how">
-      <li>Upload a model and choose <b>Slice with OrcaSlicer</b>, or slice it in Bambu Studio / OrcaSlicer and export a <b>.gcode.3mf</b>.</li>
-      <li>For Orca slicing, select a printer profile and material, then set quantity and any optional overrides.</li>
+      <li>Upload a model and choose <b>Slice with Quilt</b>, or slice it in Bambu Studio / OrcaSlicer and export a <b>.gcode.3mf</b>.</li>
+      <li>For Orca slicing, orbit the preview, rotate the model onto the plate, choose a profile and material, and adjust slicer settings.</li>
       <li>After slicing, choose a printer and assign filament colours. Click <b>Add to queue</b>.</li>
       <li>Your job joins the queue — it'll print as soon as the printer is free.</li>
     </ol>
@@ -110,4 +184,7 @@
 </dialog>
 <script type="application/json" id="orca-profiles">{{ orca_profiles|tojson }}</script>
 {% endblock %}
-{% block scripts %}<script src="/static/app.js"></script>{% endblock %}
+{% block scripts %}
+<script src="/static/slicer-preview.js"></script>
+<script src="/static/app.js"></script>
+{% endblock %}

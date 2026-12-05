@@ -371,8 +371,52 @@ label.check { display: inline-flex; align-items: center; gap: 12px; cursor: poin
 .drop.has { outline-style: solid; outline-color: var(--primary); }
 .drop input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 .settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
-#orca-settings { display: flex; flex-direction: column; gap: 16px; }
-#orca-settings small { color: var(--on-surface-var); font-size: 12px; font-weight: 400; }
+#orca-settings[hidden], #slicer-preview-panel[hidden] { display: none !important; }
+.orca-controls { display: flex; flex-direction: column; gap: 14px; }
+.orca-controls small { color: var(--on-surface-var); font-size: 12px; font-weight: 400; }
+.orca-profile-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.slicer-settings-group { border: 1px solid var(--outline-var); border-radius: var(--r-md); padding: 0 14px 12px; background: var(--sc-low); }
+.slicer-settings-group summary { padding: 11px 0; color: var(--on-surface); font-size: 13px; font-weight: 600; cursor: pointer; list-style: none; }
+.slicer-settings-group summary::after { content: "expand_more"; float: right; font: 18px/1 "Material Symbols Rounded"; color: var(--on-surface-var); }
+.slicer-settings-group[open] summary::after { content: "expand_less"; }
+.slicer-settings-group .settings-grid { padding: 2px 0 4px; }
+.slicer-preview-panel { display: flex; flex-direction: column; gap: 14px; min-width: 0; min-height: 0; margin: 0;
+                        padding: 0; border-radius: 0; background: transparent; }
+.slicer-preview-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.slicer-preview-head h2 { font: 400 20px/1.2 var(--font); }
+.slicer-preview-head p { margin-top: 4px; color: var(--on-surface-var); font-size: 12px; }
+.slicer-preview-head #preview-status { max-width: 45%; text-align: right; overflow-wrap: anywhere; }
+.preview-viewport { position: relative; flex: 1 1 0; min-width: 0; min-height: 0; overflow: hidden; background: var(--surface); }
+#model-preview { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+#model-preview:active { cursor: grabbing; }
+.preview-empty { position: absolute; inset: 0; display: grid; place-items: center; padding: 28px; color: var(--on-surface-var);
+                 text-align: center; pointer-events: none; }
+.orientation-gizmo { position: absolute; top: 12px; right: 12px; display: grid; grid-template-columns: repeat(3, 36px);
+                     justify-items: center; gap: 5px; padding: 8px; border: 1px solid var(--outline-var);
+                     border-radius: var(--r-md); background: color-mix(in srgb, var(--surface) 92%, transparent); }
+.orientation-gizmo span { grid-column: 1 / -1; color: var(--on-surface-var); font-size: 10px; white-space: nowrap; }
+.orientation-gizmo button, .orientation-axis button { width: 32px; height: 30px; border: 1px solid var(--outline-var);
+                                                     border-radius: var(--r-sm); background: var(--sc-high);
+                                                     color: var(--on-surface); font: 600 12px var(--font); cursor: grab;
+                                                     touch-action: none; }
+.orientation-gizmo button:active, .orientation-axis button:active { cursor: grabbing; background: var(--primary-container); }
+.orientation-gizmo .axis-x { color: #ff8e9e; }
+.orientation-gizmo .axis-y { color: #8fe2a3; }
+.orientation-gizmo .axis-z { color: #82bfff; }
+.orientation-controls { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.orientation-axis { display: grid; grid-template-columns: 14px 32px minmax(0, 1fr) 32px; align-items: center; gap: 4px; min-width: 0; }
+.orientation-axis label { font-size: 11px; color: var(--on-surface-var); }
+.orientation-axis input:not([type=checkbox]):not([type=file]):not([type=hidden]) { width: 100%; min-width: 0; min-height: 32px; padding: 4px; text-align: center; }
+.orientation-axis button { width: 100%; padding: 0 2px; }
+.orientation-controls > .btn { width: 100%; min-height: 32px; padding: 5px 8px; font-size: 11px; }
+body.orca-upload-active .upload-layout { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
+body.orca-upload-active .slicer-preview-panel {
+  position: sticky;
+  top: 56px;
+  align-self: start;
+  height: min(840px, calc(100dvh - 96px));
+  min-height: 360px;
+}
 .progress { height: 6px; background: var(--sc-highest); border-radius: 3px; overflow: hidden; }
 .progress i { display: block; height: 100%; width: 0; background: var(--primary); transition: width .4s var(--spring-soft); border-radius: 3px; }
 .how { margin: 0; padding-left: 20px; font-size: 13px; color: var(--on-surface-var); line-height: 1.7; }
@@ -729,4 +773,19 @@ body.settled .content > *, body.settled .printers > .printer, body.settled .summ
 @media (max-width: 600px) {
   .notification-push { flex-direction: column; }
   .notification-events { grid-template-columns: 1fr; }
+}
+@media (max-width: 900px) {
+  body.orca-upload-active .upload-layout { grid-template-columns: minmax(0, 1fr); }
+  body.orca-upload-active .slicer-preview-panel {
+    position: static;
+    height: min(70dvh, 640px);
+    min-height: 360px;
+  }
+}
+@media (max-width: 600px) {
+  .slicer-preview-head { flex-direction: column; }
+  .slicer-preview-head #preview-status { max-width: 100%; text-align: left; }
+  body.orca-upload-active .slicer-preview-panel { height: min(65dvh, 520px); min-height: 320px; }
+  .orientation-axis { grid-template-columns: 12px 28px minmax(0, 1fr) 28px; gap: 2px; }
+  .orientation-axis button { font-size: 10px; }
 }

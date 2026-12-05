@@ -18,7 +18,7 @@ from fastapi.templating import Jinja2Templates
 from itsdangerous import BadData, URLSafeTimedSerializer
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import auth, db, limits, notify, slice_tasks, threemf
+from . import auth, db, limits, model_preview, notify, slice_tasks, threemf
 from .bambu import probe
 from .config import (
     ADMIN_PASSWORD,
@@ -156,6 +156,80 @@ def upload_page(request: Request):
         orca_profiles, orca_error = [], str(e)
     return tmpl(request, "upload.html", printers=printers, max_mb=MAX_UPLOAD_MB,
                 require_login=require_login, orca_profiles=orca_profiles, orca_error=orca_error)
+
+
+def _orca_bed_shape(profile) -> list[list[float]]:
+    try:
+        settings = json.loads(profile.machine_settings.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as e:
+        raise ProfileError(f"Could not read machine profile '{profile.machine_settings.name}': {e}") from e
+    if not isinstance(settings, dict):
+        raise ProfileError(f"Machine profile '{profile.machine_settings.name}' must be a JSON object")
+    raw_shape = settings.get("printable_area") or settings.get("bed_shape")
+    if not isinstance(raw_shape, list):
+        raise ProfileError(f"Machine profile '{profile.machine_settings.name}' has no printable bed shape")
+    points = []
+    for point in raw_shape:
+        if isinstance(point, str):
+            match = re.fullmatch(r"\s*(-?\d+(?:\.\d+)?)x(-?\d+(?:\.\d+)?)\s*", point)
+            if not match:
+                raise ProfileError(f"Machine profile '{profile.machine_settings.name}' has an invalid printable bed shape")
+            try:
+                x, y = float(match[1]), float(match[2])
+            except (ValueError, OverflowError) as e:
+                raise ProfileError(f"Machine profile '{profile.machine_settings.name}' has an invalid printable bed shape") from e
+        elif isinstance(point, list) and len(point) >= 2:
+            try:
+                x, y = float(point[0]), float(point[1])
+            except (TypeError, ValueError, OverflowError) as e:
+                raise ProfileError(f"Machine profile '{profile.machine_settings.name}' has an invalid printable bed shape") from e
+        else:
+            raise ProfileError(f"Machine profile '{profile.machine_settings.name}' has an invalid printable bed shape")
+        if not math.isfinite(x) or not math.isfinite(y):
+            raise ProfileError(f"Machine profile '{profile.machine_settings.name}' has an invalid printable bed shape")
+        points.append([x, y])
+    if len(points) < 3:
+        raise ProfileError(f"Machine profile '{profile.machine_settings.name}' has an invalid printable bed shape")
+    return points
+
+
+@app.post("/api/model-preview")
+def api_model_preview(
+    request: Request,
+    file: UploadFile = File(...),
+    profile_id: str = Form(...),
+):
+    _require_print_access(request)
+    name = Path(file.filename or "model.stl").name
+    suffix = Path(name).suffix.lower()
+    if suffix not in (".stl", ".3mf"):
+        raise HTTPException(400, "Preview an STL or 3MF model")
+    options = {option["id"]: option for option in _orca_profile_options(request)}
+    if profile_id not in options:
+        raise HTTPException(400, "Choose an Orca profile compatible with an enabled printer")
+    max_preview_bytes = min(MAX_UPLOAD_MB * 1024 * 1024, 128 * 1024 * 1024)
+    preview_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            prefix=".preview-", suffix=suffix, dir=UPLOAD_DIR, delete=False
+        ) as preview_file:
+            preview_path = Path(preview_file.name)
+            size = 0
+            while chunk := file.file.read(1024 * 1024):
+                size += len(chunk)
+                if size > max_preview_bytes:
+                    raise HTTPException(
+                        413,
+                        "This model is too large to preview here; you can still submit it for slicing.",
+                    )
+                preview_file.write(chunk)
+        mesh = model_preview.preview_mesh(preview_path)
+    except model_preview.ModelPreviewError as e:
+        raise HTTPException(400, str(e)) from e
+    finally:
+        if preview_path:
+            preview_path.unlink(missing_ok=True)
+    return {**mesh, "bed": options[profile_id]["bed"]}
 
 
 @app.get("/api/state")
@@ -315,6 +389,7 @@ def _orca_profile_options(request: Request) -> list[dict]:
             "id": profile.id,
             "model": MODELS.get(profile.printer_model_id, profile.printer_model_id),
             "filaments": sorted(profile.filaments),
+            "bed": _orca_bed_shape(profile),
         })
     return options
 

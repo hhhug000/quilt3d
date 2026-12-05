@@ -21,6 +21,7 @@ RUN set -eux; \
     chmod +x orca.AppImage; \
     ./orca.AppImage --appimage-extract; \
     mv squashfs-root /opt/orcaslicer; \
+    chmod +x /opt/orcaslicer/libexec/orca-slicer-env; \
     printf 'OrcaSlicer %s is licensed under AGPL-3.0. Source and license: https://github.com/OrcaSlicer/OrcaSlicer/tree/v%s\n' \
       "$ORCA_VERSION" "$ORCA_VERSION" > /opt/orcaslicer/UPSTREAM-LICENSE.txt; \
     /opt/orcaslicer/AppRun --help >/dev/null
@@ -38,6 +39,13 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY --from=orca-build /opt/orcaslicer /opt/orcaslicer
 COPY quilt3d ./quilt3d
+
+RUN find /opt/orcaslicer -type d -exec chmod 755 {} + \
+    && find /opt/orcaslicer -type f -exec chmod a+r {} + \
+    && chmod 755 /opt/orcaslicer/AppRun \
+    && find /opt/orcaslicer/bin /opt/orcaslicer/libexec \( -type f -o -type l \) -exec chmod 755 {} + \
+    && test -x /opt/orcaslicer/libexec/orca-slicer-env \
+    && test -x /opt/orcaslicer/bin/orca-slicer
 
 RUN useradd --system --uid 1000 quilt && mkdir -p /data && chown quilt /data
 USER quilt

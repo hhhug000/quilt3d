@@ -163,9 +163,17 @@ at build time so it does not need FUSE at runtime. On a host install, set
 `C:\Program Files\OrcaSlicer\orca-slicer.exe` on Windows), or override the
 executable and profile directory under **Admin → Settings → OrcaSlicer**. That
 dashboard section also edits `profiles.json` and uploads its JSON profile files.
-The CLI runner and profile loader power the **Slice with OrcaSlicer** option on the upload page.
+The CLI runner uses `$QUILT_DATA_DIR/orca-config` for persistent OrcaSlicer
+system profiles, then creates an isolated headless profile bundle for each
+slice. This loads selected user presets and their system inheritance without
+requiring OrcaSlicer to have been launched interactively. Uploaded profile
+files are not modified; required relative-extrusion layer resets are added
+only to the temporary machine-preset copy.
 Slicing runs as a persisted background task. When it finishes, the generated
 plates enter the existing printer-and-filament confirmation flow as drafts.
+Selecting an STL or 3MF shows an interactive plate preview. Drag to orbit, use
+the axis controls or rotation gizmo to orient the model, and zoom or pan the
+view; the selected model rotation is applied to the actual slice.
 
 Put exported OrcaSlicer machine, process, and filament JSON profiles under
 `QUILT_ORCA_PROFILES_DIR` (by default `/data/orca-profiles`) and create
@@ -188,10 +196,14 @@ Put exported OrcaSlicer machine, process, and filament JSON profiles under
 ```
 
 Paths in the manifest must be relative to the profile directory. A slice request
-can specify quantity (1–100 copies), layer height, infill, wall loops, and
-supports. OrcaSlicer arranges copies across as few plates as it can for the
-selected printer profile. Allocation across multiple printer types is not
-implemented yet. OrcaSlicer is distributed under AGPL-3.0; its
+can specify quantity (1–100 copies), layer heights, infill density and pattern,
+wall loops, outer-wall speed, tree or normal supports, brim width, and model
+rotation. Blank settings use the selected profile defaults. OrcaSlicer arranges
+copies across as few plates as it can for the selected printer profile.
+If an exported preset omits its `type` or `from` field, Quilt fills it from the
+manifest role and marks it as a user preset; a conflicting type is rejected.
+Allocation across multiple printer types is not implemented yet. OrcaSlicer
+is distributed under AGPL-3.0; its
 [source and license](https://github.com/OrcaSlicer/OrcaSlicer/tree/v2.5.3)
 are referenced in the Docker image's `UPSTREAM-LICENSE.txt`.
 

@@ -58,6 +58,58 @@ class SliceApiTests(unittest.TestCase):
         slicer_type.return_value.command.assert_called_once()
         wake.assert_called_once()
 
+    def test_model_preview_returns_mesh_and_selected_printer_bed(self):
+        request = object()
+        upload = UploadFile(filename="part.stl", file=io.BytesIO(b"mesh"))
+        bed = [[0, 0], [200, 0], [200, 200], [0, 200]]
+        preview = {"triangles": [[0, 0, 0]], "bounds": [[0, 0, 0], [1, 1, 1]]}
+        with (
+            patch.object(app, "_require_print_access"),
+            patch.object(app, "_orca_profile_options", return_value=[{"id": "p1s-pla", "bed": bed}]),
+            patch.object(app.model_preview, "preview_mesh", return_value=preview),
+            patch.object(app, "UPLOAD_DIR", Path(self.temp.name)),
+        ):
+            result = app.api_model_preview(request, upload, "p1s-pla")
+
+        self.assertEqual(result, {**preview, "bed": bed})
+        self.assertEqual(list(Path(self.temp.name).glob(".preview-*")), [])
+
+    def test_profile_bed_shape_reads_orca_machine_profile(self):
+        machine = Path(self.temp.name) / "machine.json"
+        machine.write_text(
+            json.dumps({"printable_area": ["0x0", "180x0", "180x180", "0x180"]}),
+            encoding="utf-8",
+        )
+        profile = OrcaProfile(
+            id="p1s-pla",
+            printer_model_id="C12",
+            machine_settings=machine,
+            process_settings=self.source,
+            filaments={"PLA": self.source},
+        )
+
+        self.assertEqual(
+            app._orca_bed_shape(profile),
+            [[0, 0], [180, 0], [180, 180], [0, 180]],
+        )
+
+    def test_profile_bed_shape_rejects_non_finite_string_coordinates(self):
+        machine = Path(self.temp.name) / "machine.json"
+        machine.write_text(
+            json.dumps({"printable_area": ["9" * 400 + "x0", "180x0", "180x180", "0x180"]}),
+            encoding="utf-8",
+        )
+        profile = OrcaProfile(
+            id="p1s-pla",
+            printer_model_id="C12",
+            machine_settings=machine,
+            process_settings=self.source,
+            filaments={"PLA": self.source},
+        )
+
+        with self.assertRaises(app.ProfileError):
+            app._orca_bed_shape(profile)
+
     def test_submit_rejects_quantity_above_limit(self):
         request = object()
         upload = UploadFile(filename="part.stl", file=io.BytesIO(b"model"))
@@ -124,7 +176,10 @@ class SliceApiTests(unittest.TestCase):
             )
 
         self.assertEqual(result, "redirect")
-        self.assertEqual(set_setting.call_args_list[0].args, ("orca_slicer", sys.executable))
+        self.assertEqual(
+            set_setting.call_args_list[0].args,
+            ("orca_slicer", str(Path(sys.executable).resolve())),
+        )
         self.assertEqual(
             set_setting.call_args_list[1].args,
             ("orca_profiles_dir", str(profile_dir.resolve())),
