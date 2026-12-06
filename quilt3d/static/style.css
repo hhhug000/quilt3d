@@ -421,6 +421,30 @@ body.orca-upload-active .slicer-preview-panel {
 .progress i { display: block; height: 100%; width: 0; background: var(--primary); transition: width .4s var(--spring-soft); border-radius: 3px; }
 .how { margin: 0; padding-left: 20px; font-size: 13px; color: var(--on-surface-var); line-height: 1.7; }
 .how b { color: var(--on-surface); font-weight: 500; }
+.blahaj-easter-egg { position: fixed; z-index: 999; left: 0; bottom: 0; width: min(60vw, 360px); pointer-events: none;
+                     transform: translateX(-110%); opacity: 0; }
+.blahaj-pitch { transform: rotate(0deg); }
+.blahaj-easter-egg img { display: block; width: 100%; height: auto; transform: translateY(110%); }
+.blahaj-easter-egg.jumping, body.settled .blahaj-easter-egg.jumping { animation: blahaj-swoop 2.6s linear both; }
+.blahaj-easter-egg.jumping .blahaj-pitch, body.settled .blahaj-easter-egg.jumping .blahaj-pitch { animation: blahaj-pitch 2.6s linear both; }
+.blahaj-easter-egg.jumping img, body.settled .blahaj-easter-egg.jumping img { animation: blahaj-bounce 2.6s ease-in-out both; }
+@keyframes blahaj-swoop {
+  0% { transform: translateX(-110%); opacity: 0; }
+  10%, 90% { opacity: 1; }
+  100% { transform: translateX(120vw); opacity: 0; }
+}
+@keyframes blahaj-pitch {
+  0%, 100% { transform: rotate(0deg); }
+  10%, 40% { transform: rotate(-23deg); }
+  20%, 30% { transform: rotate(-34deg); }
+  50% { transform: rotate(0deg); }
+  60%, 90% { transform: rotate(23deg); }
+  70%, 80% { transform: rotate(34deg); }
+}
+@keyframes blahaj-bounce {
+  0%, 100% { transform: translateY(110%); }
+  50% { transform: translateY(-42vh); }
+}
 
 /* ---- Snackbar --------------------------------------------------------------------- */
 #toast { position: fixed; left: 50%; bottom: 28px; transform: translate(-50%, 30px) scale(.85); padding: 14px 22px; border-radius: var(--r-sm); background: var(--on-surface);

@@ -164,6 +164,12 @@
   </div>
 </div>
 
+<div class="blahaj-easter-egg" id="blahaj-easter-egg" aria-hidden="true">
+  <div class="blahaj-pitch">
+    <img src="/static/blahaj.png" alt="">
+  </div>
+</div>
+
 <dialog id="ams-dialog">
   <form method="dialog" id="ams-form">
     <div class="dlg-head">
@@ -187,4 +193,21 @@
 {% block scripts %}
 <script src="/static/slicer-preview.js"></script>
 <script src="/static/app.js"></script>
+<script>
+  (() => {
+    const shark = document.getElementById("blahaj-easter-egg");
+    const sequence = ["arrowup", "arrowup", "arrowdown", "arrowdown", "arrowleft", "arrowright", "arrowleft", "arrowright", "b", "a"];
+    let progress = 0;
+
+    shark.addEventListener("animationend", () => shark.classList.remove("jumping"));
+    document.addEventListener("keydown", (event) => {
+      const key = event.key.toLowerCase();
+      progress = key === sequence[progress] ? progress + 1 : (key === sequence[0] ? 1 : 0);
+      if (progress === sequence.length) {
+        progress = 0;
+        if (!shark.classList.contains("jumping")) shark.classList.add("jumping");
+      }
+    });
+  })();
+</script>
 {% endblock %}
