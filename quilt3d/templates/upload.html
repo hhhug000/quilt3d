@@ -15,7 +15,7 @@
 </p>
 {% endif %}
 <div class="upload-layout">
-  <form class="panel add" id="upload">
+  <form class="panel add" id="upload" data-admin="{{ '1' if is_admin else '0' }}">
     <div class="add-head">
       <span class="material-symbols-rounded">upload_file</span>
       <h2 id="upload-heading">Choose file</h2>
@@ -188,6 +188,22 @@
     </div>
   </form>
 </dialog>
+{% if is_admin %}
+<dialog class="confirm" id="slice-download-dialog">
+  <form method="dialog">
+    <div class="dlg-head">
+      <div class="confirm-icon"><span class="material-symbols-rounded">download</span></div>
+      <div><h3>Download sliced G-code?</h3>
+        <p>This will slice the model and download it without adding it to a printer queue.</p></div>
+    </div>
+    <div class="dlg-foot">
+      <span class="grow"></span>
+      <button value="cancel" class="btn">Cancel</button>
+      <button value="download" class="btn primary">Slice &amp; download</button>
+    </div>
+  </form>
+</dialog>
+{% endif %}
 <script type="application/json" id="orca-profiles">{{ orca_profiles|tojson }}</script>
 {% endblock %}
 {% block scripts %}

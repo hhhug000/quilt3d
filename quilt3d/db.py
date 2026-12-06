@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS slice_tasks (
     settings        TEXT NOT NULL DEFAULT '{}',
     quantity        INTEGER NOT NULL DEFAULT 1,
     skip_limits     INTEGER NOT NULL DEFAULT 0,
+    download_gcode  INTEGER NOT NULL DEFAULT 0,
     status          TEXT NOT NULL DEFAULT 'pending',
     error           TEXT NOT NULL DEFAULT '',
     result_job_ids  TEXT NOT NULL DEFAULT '[]',
@@ -203,7 +204,10 @@ MIGRATIONS = {
     "jobs": {"ams_mapping": "TEXT", "edit_token": "TEXT NOT NULL DEFAULT ''",
              "user_id": "INTEGER REFERENCES users(id) ON DELETE SET NULL",
              "slot_usage": "TEXT"},
-    "slice_tasks": {"skip_limits": "INTEGER NOT NULL DEFAULT 0"},
+    "slice_tasks": {
+        "skip_limits": "INTEGER NOT NULL DEFAULT 0",
+        "download_gcode": "INTEGER NOT NULL DEFAULT 0",
+    },
     "users": {"can_print": "INTEGER NOT NULL DEFAULT 1", "limits": "TEXT NOT NULL DEFAULT '{}'"},
 }
 

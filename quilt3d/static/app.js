@@ -667,9 +667,25 @@ if (form) {
   const profiles = JSON.parse($("#orca-profiles").textContent || "[]");
   const profileSelect = $("#orca-profile"), filamentSelect = $("#orca-filament");
   const button = form.querySelector("button[type=submit]");
+  const downloadDialog = $("#slice-download-dialog");
+  const isAdmin = form.dataset.admin === "1";
   const bar = $("#upload-progress");
   const heading = $("#upload-heading");
   const taskStorageKey = "quilt3d-slice-task";
+  let downloadOnly = false;
+
+  if (isAdmin && downloadDialog) {
+    button.addEventListener("click", (ev) => {
+      if (!ev.shiftKey || mode.value !== "orca") return;
+      ev.preventDefault();
+      downloadDialog.showModal();
+    });
+    downloadDialog.addEventListener("close", () => {
+      if (downloadDialog.returnValue !== "download") return;
+      downloadOnly = true;
+      form.requestSubmit(button);
+    });
+  }
 
   function syncMode() {
     const slicing = mode.value === "orca";
@@ -741,6 +757,10 @@ if (form) {
         if (status.status === "completed") {
           localStorage.removeItem(taskStorageKey);
           done();
+          if (task.downloadOnly) {
+            window.location.assign(`/api/slice-jobs/${encodeURIComponent(task.id)}/download`);
+            return;
+          }
           acceptQueuedJobs(status);
           return;
         }
@@ -761,6 +781,8 @@ if (form) {
   form.addEventListener("submit", (ev) => {
     ev.preventDefault();
     const slicing = mode.value === "orca";
+    const shouldDownload = downloadOnly;
+    downloadOnly = false;
     const filename = fileInput.files[0]?.name || "";
     if (!filename) { toast(slicing ? "Choose an STL or 3MF model first" : "Choose a sliced .gcode.3mf file first", true); return; }
     if (slicing ? !/\.(stl|3mf)$/i.test(filename) : !/\.3mf$/i.test(filename)) {
@@ -781,7 +803,11 @@ if (form) {
       if (xhr.status !== 200) { done(); toast(data.detail || `Upload failed (${xhr.status})`, true); return; }
       if (slicing) {
         bar.firstElementChild.style.width = "100%";
-        watchSliceTask({ id: data.slice_job_id, token: data.token }, done);
+        watchSliceTask({
+          id: data.slice_job_id,
+          token: data.token,
+          downloadOnly: shouldDownload,
+        }, done);
       } else {
         done();
         acceptQueuedJobs(data);
@@ -794,6 +820,7 @@ if (form) {
     btn.textContent = "Uploading…";
     const data = new FormData(form);
     if (slicing) {
+      data.set("download_gcode", shouldDownload ? "1" : "0");
       const settings = {};
       for (const input of form.querySelectorAll("[data-setting]")) {
         if (input.dataset.setting === "enable_support") {

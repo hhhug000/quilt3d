@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from itsdangerous import BadData, URLSafeTimedSerializer
+from starlette.background import BackgroundTask
 from starlette.middleware.sessions import SessionMiddleware
 
 from . import auth, db, limits, model_preview, notify, slice_tasks, threemf
@@ -155,7 +156,8 @@ def upload_page(request: Request):
     except SlicingError as e:
         orca_profiles, orca_error = [], str(e)
     return tmpl(request, "upload.html", printers=printers, max_mb=MAX_UPLOAD_MB,
-                require_login=require_login, orca_profiles=orca_profiles, orca_error=orca_error)
+                require_login=require_login, orca_profiles=orca_profiles, orca_error=orca_error,
+                is_admin=is_admin(request))
 
 
 def _orca_bed_shape(profile) -> list[list[float]]:
@@ -364,6 +366,15 @@ def _queue_sliced_file(
 
 
 def _enqueue_sliced_result(dest: Path, task: dict) -> dict:
+    if task.get("download_gcode"):
+        db.update_slice_task(
+            task["id"],
+            status="completed",
+            result_job_ids="[]",
+            result_token="",
+            error="",
+        )
+        return {}
     user_id = task["user_id"]
     if user_id is not None and not db.get_user(user_id):
         user_id = None
@@ -431,8 +442,14 @@ def api_create_slice_job(
     filament: str = Form(...),
     quantity: int = Form(1),
     settings: str = Form("{}"),
+    download_gcode: str = Form("0"),
 ):
     user = _require_print_access(request)
+    if download_gcode not in ("0", "1"):
+        raise HTTPException(400, "Invalid G-code download option")
+    download_only = download_gcode == "1"
+    if download_only and not is_admin(request):
+        raise HTTPException(403, "Only admins can download sliced G-code")
     name = Path(file.filename or "model.stl").name
     suffix = Path(name).suffix.lower()
     if suffix not in (".stl", ".3mf"):
@@ -496,6 +513,7 @@ def api_create_slice_job(
             "settings": json.dumps(setting_values),
             "quantity": quantity,
             "skip_limits": int(is_admin(request)),
+            "download_gcode": int(download_only),
         })
     except Exception:
         source.unlink(missing_ok=True)
@@ -519,13 +537,38 @@ def api_get_slice_job(request: Request, task_id: str):
         "error": task["error"],
     }
     if task["status"] == "completed":
-        ids = json.loads(task["result_job_ids"])
-        result.update(
-            job_ids=ids,
-            token=task["result_token"],
-            jobs=[manager.job_view(db.get_job(jid)) for jid in ids],
-        )
+        if task.get("download_gcode"):
+            result["download_gcode"] = True
+        else:
+            ids = json.loads(task["result_job_ids"])
+            result.update(
+                job_ids=ids,
+                token=task["result_token"],
+                jobs=[manager.job_view(db.get_job(jid)) for jid in ids],
+            )
     return result
+
+
+@app.get("/api/slice-jobs/{task_id}/download")
+def api_download_slice_job(request: Request, task_id: str):
+    if not is_admin(request):
+        raise HTTPException(403, "Only admins can download sliced G-code")
+    task = db.get_slice_task(task_id)
+    if not task or not task.get("download_gcode"):
+        raise HTTPException(404, "No downloadable slicing job")
+    if task["status"] != "completed":
+        raise HTTPException(409, "Slicing has not completed")
+    path = UPLOAD_DIR / f"{task['id']}.gcode.3mf"
+    if not path.is_file():
+        raise HTTPException(404, "The sliced G-code is no longer available")
+    filename = f"{Path(task['source_name']).stem}.gcode.3mf"
+    return FileResponse(
+        path,
+        media_type="application/octet-stream",
+        filename=filename,
+        headers={"Cache-Control": "no-store"},
+        background=BackgroundTask(path.unlink, missing_ok=True),
+    )
 
 
 def _own_job(request: Request, jid: int, token: str, statuses=("queued", "draft")) -> dict:

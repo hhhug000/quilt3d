@@ -47,16 +47,98 @@ class SliceApiTests(unittest.TestCase):
             slicer_type.return_value.profiles.return_value = {"p1s-pla": self.profile}
             result = app.api_create_slice_job(
                 request, upload, "Phone stand", "p1s-pla", "PLA", 3,
-                '{"layer_height": 0.2}',
+                '{"layer_height": 0.2}', "0",
             )
 
         task = create_task.call_args.args[0]
         self.assertEqual(task["quantity"], 3)
         self.assertEqual(task["settings"], '{"layer_height": 0.2}')
         self.assertEqual(task["source_name"], "part.stl")
+        self.assertEqual(task["download_gcode"], 0)
         self.assertEqual(result["slice_job_id"], task["id"])
         slicer_type.return_value.command.assert_called_once()
         wake.assert_called_once()
+
+    def test_non_admin_cannot_request_gcode_download(self):
+        upload = UploadFile(filename="part.stl", file=io.BytesIO(b"model"))
+        with (
+            patch.object(app, "_require_print_access", return_value=None),
+            patch.object(app, "is_admin", return_value=False),
+        ):
+            with self.assertRaises(HTTPException) as raised:
+                app.api_create_slice_job(
+                    object(), upload, "", "p1s-pla", "PLA", 1, "{}", "1"
+                )
+
+        self.assertEqual(raised.exception.status_code, 403)
+
+    def test_admin_can_create_download_only_slice_task(self):
+        upload = UploadFile(filename="part.stl", file=io.BytesIO(b"model"))
+        with (
+            patch.object(app, "_require_print_access", return_value=None),
+            patch.object(app, "_orca_profile_options", return_value=[{"id": "p1s-pla"}]),
+            patch.object(app, "is_admin", return_value=True),
+            patch.object(app, "_save_upload", return_value=self.source),
+            patch.object(app, "OrcaSlicer") as slicer_type,
+            patch.object(app.db, "create_slice_task") as create_task,
+            patch.object(app.slice_tasks, "wake"),
+        ):
+            slicer_type.return_value.profiles.return_value = {"p1s-pla": self.profile}
+            app.api_create_slice_job(
+                object(), upload, "", "p1s-pla", "PLA", 1, "{}", "1"
+            )
+
+        self.assertEqual(create_task.call_args.args[0]["download_gcode"], 1)
+
+    def test_download_only_slice_completion_does_not_queue_job(self):
+        with (
+            patch.object(app.db, "update_slice_task") as update_task,
+            patch.object(app, "_queue_sliced_file") as queue_file,
+        ):
+            result = app._enqueue_sliced_result(
+                self.source, {"id": "slice-task", "download_gcode": 1}
+            )
+
+        self.assertEqual(result, {})
+        update_task.assert_called_once_with(
+            "slice-task",
+            status="completed",
+            result_job_ids="[]",
+            result_token="",
+            error="",
+        )
+        queue_file.assert_not_called()
+
+    def test_download_endpoint_requires_admin(self):
+        with (
+            patch.object(app, "is_admin", return_value=False),
+            patch.object(app.db, "get_slice_task") as get_task,
+        ):
+            with self.assertRaises(HTTPException) as raised:
+                app.api_download_slice_job(object(), "slice-task")
+
+        self.assertEqual(raised.exception.status_code, 403)
+        get_task.assert_not_called()
+
+    def test_download_endpoint_returns_sliced_file_as_attachment(self):
+        task_id = "slice-task"
+        output = Path(self.temp.name) / f"{task_id}.gcode.3mf"
+        output.write_bytes(b"gcode")
+        task = {
+            "id": task_id,
+            "download_gcode": 1,
+            "status": "completed",
+            "source_name": "benchy.stl",
+        }
+        with (
+            patch.object(app, "is_admin", return_value=True),
+            patch.object(app.db, "get_slice_task", return_value=task),
+            patch.object(app, "UPLOAD_DIR", Path(self.temp.name)),
+        ):
+            response = app.api_download_slice_job(object(), task_id)
+
+        self.assertEqual(response.path, output)
+        self.assertIn('filename="benchy.gcode.3mf"', response.headers["content-disposition"])
 
     def test_model_preview_returns_mesh_and_selected_printer_bed(self):
         request = object()
@@ -116,7 +198,7 @@ class SliceApiTests(unittest.TestCase):
         with patch.object(app, "_require_print_access", return_value=None):
             with self.assertRaises(HTTPException) as raised:
                 app.api_create_slice_job(
-                    request, upload, "", "p1s-pla", "PLA", 101, "{}"
+                    request, upload, "", "p1s-pla", "PLA", 101, "{}", "0"
                 )
         self.assertEqual(raised.exception.status_code, 400)
 
