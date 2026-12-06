@@ -37,7 +37,7 @@ class ModelPreviewTests(unittest.TestCase):
         self.assertEqual(result["bounds"], [[-0.5, -0.5, -0.5], [0.5, 0.5, 0.5]])
 
     def test_large_preview_keeps_a_closed_mesh_when_simplified(self):
-        source = trimesh.creation.icosphere(subdivisions=5)
+        source = trimesh.creation.icosphere(subdivisions=6)
         path = self.root / "sphere.stl"
         path.write_bytes(source.export(file_type="stl"))
 

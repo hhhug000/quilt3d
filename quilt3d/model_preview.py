@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import trimesh
 
-MAX_PREVIEW_FACES = 6000
+MAX_PREVIEW_FACES = 30_000
 
 
 class ModelPreviewError(ValueError):

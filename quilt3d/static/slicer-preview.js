@@ -105,7 +105,7 @@
     const horizontalX = x * Math.cos(yaw) - y * Math.sin(yaw);
     const horizontalY = x * Math.sin(yaw) + y * Math.cos(yaw);
     const screenY = horizontalY * Math.cos(pitch) + z * Math.sin(pitch);
-    const depth = horizontalY * Math.sin(pitch) + z * Math.cos(pitch);
+    const depth = -horizontalY * Math.sin(pitch) + z * Math.cos(pitch);
     return {
       x: centerX + horizontalX * scale + view.panX,
       y: centerY - screenY * scale + view.panY,
@@ -412,7 +412,7 @@
       view.panY += dy;
     } else {
       view.yaw += dx * 0.008;
-      view.pitch = Math.max(0.12, Math.min(1.48, view.pitch + dy * 0.008));
+      view.pitch = Math.max(0, Math.min(Math.PI, view.pitch + dy * 0.008));
     }
     pointer.x = event.clientX;
     pointer.y = event.clientY;
