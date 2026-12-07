@@ -826,7 +826,7 @@ if (form) {
         if (input.dataset.setting === "enable_support") {
           if (input.value !== "") settings[input.dataset.setting] = input.value === "1";
         } else if (input.value !== "") {
-          settings[input.dataset.setting] = ["support_type", "sparse_infill_pattern"].includes(input.dataset.setting)
+          settings[input.dataset.setting] = ["curr_bed_type", "support_type", "sparse_infill_pattern"].includes(input.dataset.setting)
             ? input.value : Number(input.value);
         }
       }

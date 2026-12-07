@@ -85,6 +85,7 @@ Then open http://localhost:8000. The admin page is at `/admin`.
 | `QUILT_VAPID_SUBJECT` | `mailto:admin@quilt3d.local` | Contact URI used by browser push services |
 | `QUILT_ORCA_SLICER` | Docker: bundled OrcaSlicer; otherwise unset | OrcaSlicer CLI executable path |
 | `QUILT_ORCA_PROFILES_DIR` | `$QUILT_DATA_DIR/orca-profiles` | Directory containing OrcaSlicer profile JSON files |
+| `QUILT_ORCA_PROFILE_CATALOG_DIR` | `/opt/orca-profile-catalog` | Matching Orca source profile catalog used for official Bambu setup |
 
 </details>
 
@@ -163,6 +164,13 @@ at build time so it does not need FUSE at runtime. On a host install, set
 `C:\Program Files\OrcaSlicer\orca-slicer.exe` on Windows), or override the
 executable and profile directory under **Admin → Settings → OrcaSlicer**. That
 dashboard section also edits `profiles.json` and uploads its JSON profile files.
+For configured Bambu printers, use **Official Orca printer profiles** on that
+page to select the matching nozzle preset. Quilt bundles the Bambu catalog from
+the same pinned OrcaSlicer source version and creates self-contained machine,
+default-process, and compatible-filament presets with their official
+inheritance chains resolved; manually imported profiles are kept. Automatic
+setup is currently limited to Bambu models supported by Quilt. Other vendors
+can still use manually imported profiles.
 The CLI runner uses `$QUILT_DATA_DIR/orca-config` for persistent OrcaSlicer
 system profiles, then creates an isolated headless profile bundle for each
 slice. This loads selected user presets and their system inheritance without
@@ -173,7 +181,10 @@ Slicing runs as a persisted background task. When it finishes, the generated
 plates enter the existing printer-and-filament confirmation flow as drafts.
 Selecting an STL or 3MF shows an interactive plate preview. Drag to orbit, use
 the axis controls or rotation gizmo to orient the model, and zoom or pan the
-view; the selected model rotation is applied to the actual slice.
+view; the selected model rotation is applied to the actual slice. The slicer
+uses the Textured PEI Plate by default; choose the installed plate in
+**Supports & adhesion** so the generated G-code uses its correct bed
+temperature and plate-specific start-G-code behavior.
 
 Put exported OrcaSlicer machine, process, and filament JSON profiles under
 `QUILT_ORCA_PROFILES_DIR` (by default `/data/orca-profiles`) and create

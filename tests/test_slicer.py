@@ -175,6 +175,20 @@ class OrcaSlicerTests(unittest.TestCase):
         self.assertIn("--support-type=tree(auto)", command)
         self.assertIn("--brim-width=5", command)
         self.assertIn("--outer-wall-speed=100", command)
+        self.assertIn("--curr-bed-type=Textured PEI Plate", command)
+
+    def test_command_applies_selected_build_plate(self):
+        output = self.root / "plate.gcode.3mf"
+        command = self.slicer.command(
+            self.source,
+            output,
+            self.slicer.profiles()["p1s-pla"],
+            "PLA",
+            {"curr_bed_type": "Cool Plate"},
+        )
+
+        self.assertIn("--curr-bed-type=Cool Plate", command)
+        self.assertNotIn("--curr-bed-type=Textured PEI Plate", command)
 
     def test_quantity_repeats_model_input_for_orca_arrangement(self):
         output = self.root / "output" / "plate.gcode.3mf"
@@ -211,6 +225,14 @@ class OrcaSlicerTests(unittest.TestCase):
             self.slicer.slice(self.source, output, "p1s-pla", "PLA", {"support_type": "invalid"})
         with self.assertRaises(SlicingError):
             self.slicer.slice(self.source, output, "p1s-pla", "PLA", {"rotation_z": 361})
+        with self.assertRaises(SlicingError):
+            self.slicer.slice(
+                self.source,
+                output,
+                "p1s-pla",
+                "PLA",
+                {"curr_bed_type": "Unrecognized plate"},
+            )
 
     def test_failed_slice_removes_partial_output(self):
         output = self.root / "plate.gcode.3mf"

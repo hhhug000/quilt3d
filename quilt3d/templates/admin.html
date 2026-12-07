@@ -182,6 +182,43 @@
         <span class="chip {{ 'ok' if orca.status.startswith('Ready') else 'ghost' }}">{{ orca.status }}</span>
       </summary>
       <div class="admin-setting-body">
+        <form method="post" action="/admin/orca/setup" class="admin-settings-form">
+          <div class="admin-setting-options">
+            <div>
+              <h4>Official Orca printer profiles</h4>
+              <p class="muted small">Choose printers already configured in Quilt. Quilt uses the matching official machine preset, its default process preset, and compatible filament presets, resolving each preset's official parent settings.</p>
+            </div>
+            {% if orca.setup_error %}
+            <p class="flash error">{{ orca.setup_error }}</p>
+            {% elif orca.setup_printers %}
+            <div class="admin-choice-grid">
+              {% for p in orca.setup_printers %}
+              <div class="admin-choice">
+                <label class="check">
+                  <input type="checkbox" name="printer_ids" value="{{ p.id }}" {% if p.configured %}checked{% endif %}>
+                  {{ p.name }} <span class="muted">({{ p.model }})</span>
+                </label>
+                <label class="field"><span>Orca printer preset</span>
+                  <select name="printer_variants">
+                    {% for variant in p.variants %}
+                    <option value="{{ p.id }}::{{ variant.name }}" {% if variant.selected %}selected{% endif %}>
+                      {{ variant.nozzle }} mm nozzle — {{ variant.name }}
+                    </option>
+                    {% endfor %}
+                  </select>
+                </label>
+              </div>
+              {% endfor %}
+            </div>
+            <div class="admin-settings-footer">
+              <p class="muted small">This adds or updates generated official profiles and keeps manually configured profiles. Orca profile data is bundled with the matching slicer version.</p>
+              <button class="btn primary">Add selected printer profiles</button>
+            </div>
+            {% else %}
+            <p class="muted small">No configured Quilt printers have matching official Orca profiles. Automatic setup currently covers Quilt's supported Bambu printer models; other profiles can still be imported below.</p>
+            {% endif %}
+          </div>
+        </form>
         <form method="post" action="/admin/orca" enctype="multipart/form-data" class="admin-settings-form">
           <div class="admin-setting-options">
             <label class="field"><span>OrcaSlicer executable path or command</span>

@@ -31,6 +31,11 @@ from .config import (
     UPLOAD_DIR,
 )
 from .manager import compatible, manager, spool_matches
+from .orca_catalog import (
+    load_official_printers,
+    official_profile_files,
+    official_profile_id,
+)
 from .slicer import OrcaSlicer, ProfileError, SlicerUnavailable, SlicingError, load_profiles
 from .threemf import MODELS
 
@@ -401,6 +406,42 @@ def _orca_profile_options(request: Request) -> list[dict]:
             "model": MODELS.get(profile.printer_model_id, profile.printer_model_id),
             "filaments": sorted(profile.filaments),
             "bed": _orca_bed_shape(profile),
+        })
+    return options
+
+
+def _orca_printer_setup_options(printers: list[dict], existing_profile_ids: set[str]) -> list[dict]:
+    official_printers = load_official_printers()
+    options = []
+    for printer in printers:
+        if not printer["enabled"]:
+            continue
+        model_name = MODELS.get(printer["model"])
+        if not model_name:
+            continue
+        official_model_name = f"Bambu Lab {model_name}"
+        variants = [
+            preset for preset in official_printers
+            if preset.model == official_model_name
+        ]
+        if not variants:
+            continue
+        selected = next(
+            (preset for preset in variants if official_profile_id(preset) in existing_profile_ids),
+            None,
+        )
+        variants.sort(key=lambda preset: (preset.variant != "0.4", preset.variant))
+        options.append({
+            "id": printer["id"],
+            "name": printer["name"],
+            "model": model_name,
+            "variants": [{
+                "name": preset.name,
+                "nozzle": preset.variant,
+                "selected": bool(selected and preset.name == selected.name)
+                    or (selected is None and preset.variant == "0.4"),
+            } for preset in variants],
+            "configured": selected is not None,
         })
     return options
 
@@ -1212,6 +1253,7 @@ def admin(request: Request):
     orca_status_parts = []
     profiles_ready = False
     executable_ready = False
+    profiles = {}
     try:
         if orca_manifest_path.is_file():
             if orca_manifest_path.stat().st_size > 256 * 1024:
@@ -1235,6 +1277,18 @@ def admin(request: Request):
     except SlicingError as e:
         orca_status_parts.append(str(e))
     orca_status = ("Ready · " if profiles_ready and executable_ready else "") + " · ".join(orca_status_parts)
+    orca_setup_printers = []
+    orca_setup_error = ""
+    try:
+        orca_setup_printers = _orca_printer_setup_options(
+            printers,
+            {
+                profile.id for profile in profiles.values()
+                if profile.id.startswith("orca-official-")
+            },
+        )
+    except ValueError as e:
+        orca_setup_error = str(e)
     return tmpl(request, "admin.html",
         printers=printers,
         views=views,
@@ -1280,6 +1334,8 @@ def admin(request: Request):
             "manifest": orca_manifest,
             "profile_files": orca_profile_files,
             "status": orca_status,
+            "setup_printers": orca_setup_printers,
+            "setup_error": orca_setup_error,
         },
         quiet={
             "enabled": db.get_setting("quiet_hours_enabled", "0") == "1",
@@ -1780,6 +1836,114 @@ def _atomic_write(path: Path, content: bytes):
         os.replace(temp_path, path)
     finally:
         temp_path.unlink(missing_ok=True)
+
+
+@app.post("/admin/orca/setup")
+def admin_setup_official_orca(
+    request: Request,
+    printer_ids: list[str] = Form(default=[]),
+    printer_variants: list[str] = Form(default=[]),
+):
+    require_admin(request)
+    if not printer_ids:
+        flash(request, "Select at least one printer to add Orca profiles for.", "error")
+        return back()
+    if len(set(printer_ids)) != len(printer_ids):
+        flash(request, "A printer was selected more than once.", "error")
+        return back()
+
+    variant_by_printer = {}
+    for selection in printer_variants:
+        printer_id, separator, preset_name = selection.partition("::")
+        if not separator or not printer_id or not preset_name or printer_id in variant_by_printer:
+            flash(request, "The selected Orca printer variants are invalid.", "error")
+            return back()
+        variant_by_printer[printer_id] = preset_name
+
+    try:
+        official_printers = load_official_printers()
+        selected_profiles_by_id = {}
+        for printer_id in printer_ids:
+            if not printer_id.isdigit():
+                raise ValueError("The selected printer is invalid.")
+            printer = db.get_printer(int(printer_id))
+            if not printer or not printer["enabled"]:
+                raise ValueError("Choose an enabled printer configured in Quilt.")
+            model_name = MODELS.get(printer["model"])
+            if not model_name:
+                raise ValueError(f"No official Orca profiles are available for {printer['name']}.")
+            requested_variant = variant_by_printer.get(printer_id)
+            preset = next(
+                (
+                    candidate for candidate in official_printers
+                    if candidate.model == f"Bambu Lab {model_name}"
+                    and candidate.name == requested_variant
+                ),
+                None,
+            )
+            if not preset:
+                raise ValueError(f"No matching official Orca preset is available for {printer['name']}.")
+            generated_profile = official_profile_files(preset, printer["model"])
+            selected_profiles_by_id[generated_profile[0]["id"]] = generated_profile
+        selected_profiles = list(selected_profiles_by_id.values())
+
+        profiles_dir = OrcaSlicer().profiles_dir
+        profiles_dir.mkdir(parents=True, exist_ok=True)
+        manifest_path = profiles_dir / "profiles.json"
+        if manifest_path.is_file():
+            manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        else:
+            manifest_data = {"profiles": []}
+        if not isinstance(manifest_data, dict) or not isinstance(manifest_data.get("profiles"), list):
+            raise ProfileError("Profile manifest must contain a 'profiles' list")
+
+        retained_profiles = [
+            profile for profile in manifest_data["profiles"]
+            if not (
+                isinstance(profile, dict)
+                and profile.get("quilt_source") == "official-orca"
+            )
+        ]
+        generated_profiles = [profile for profile, _ in selected_profiles]
+        retained_ids = {
+            profile.get("id") for profile in retained_profiles
+            if isinstance(profile, dict)
+        }
+        if any(profile["id"] in retained_ids for profile in generated_profiles):
+            raise ProfileError("An existing profile uses an ID reserved by the official Orca setup.")
+        new_manifest = {**manifest_data, "profiles": [*retained_profiles, *generated_profiles]}
+        manifest_bytes = (json.dumps(new_manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        if len(manifest_bytes) > 256 * 1024:
+            raise ProfileError("The generated profiles.json would exceed 256 KB.")
+
+        generated_files = {}
+        for _, files in selected_profiles:
+            for relative_path, content in files.items():
+                path = (profiles_dir / relative_path).resolve()
+                if not path.is_relative_to(profiles_dir):
+                    raise ProfileError("Generated Orca profile path escapes the profile directory.")
+                generated_files[path] = content
+        original_manifest = manifest_path.read_bytes() if manifest_path.is_file() else None
+        try:
+            for path, content in generated_files.items():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                _atomic_write(path, content)
+            _atomic_write(manifest_path, manifest_bytes)
+            load_profiles(profiles_dir)
+        except (OSError, ProfileError, UnicodeDecodeError, json.JSONDecodeError):
+            if original_manifest is None:
+                manifest_path.unlink(missing_ok=True)
+            else:
+                _atomic_write(manifest_path, original_manifest)
+            raise
+    except (OSError, ValueError, ProfileError, UnicodeDecodeError, json.JSONDecodeError) as e:
+        flash(request, f"Official Orca profiles were not added: {e}", "error")
+        return back()
+
+    audit(request, "Added official Orca printer profiles",
+          f"{len(selected_profiles)} printer profile(s)")
+    flash(request, f"Added official Orca profiles for {len(selected_profiles)} printer(s).")
+    return back()
 
 
 @app.post("/admin/orca")

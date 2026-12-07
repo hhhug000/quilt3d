@@ -183,6 +183,14 @@ _ENUM_SETTINGS = {
         "grid", "gyroid", "cubic", "honeycomb", "rectilinear", "lightning",
     },
     "support_type": {"normal(auto)", "tree(auto)", "tree(manual)", "normal(manual)"},
+    "curr_bed_type": {
+        "Cool Plate",
+        "Engineering Plate",
+        "High Temp Plate",
+        "SuperTack Plate",
+        "Textured Cool Plate",
+        "Textured PEI Plate",
+    },
 }
 _ROTATION_SETTINGS = {
     "rotation_x": "--rotate-x",
@@ -195,7 +203,8 @@ def _setting_overrides(settings: dict | None) -> list[str]:
     if settings is not None and not isinstance(settings, dict):
         raise SlicingError("Slice settings must be an object")
     args = []
-    for key, value in (settings or {}).items():
+    effective_settings = {"curr_bed_type": "Textured PEI Plate", **(settings or {})}
+    for key, value in effective_settings.items():
         flag = "--" + key.replace("_", "-")
         if key in _NUMBER_SETTINGS:
             bounds = _NUMBER_SETTINGS[key]

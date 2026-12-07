@@ -25,19 +25,49 @@ RUN set -eux; \
     printf 'OrcaSlicer %s is licensed under AGPL-3.0. Source and license: https://github.com/OrcaSlicer/OrcaSlicer/tree/v%s\n' \
       "$ORCA_VERSION" "$ORCA_VERSION" > /opt/orcaslicer/UPSTREAM-LICENSE.txt; \
     /opt/orcaslicer/AppRun --help >/dev/null
+RUN set -eux; \
+    curl -fsSL "https://github.com/OrcaSlicer/OrcaSlicer/archive/refs/tags/v${ORCA_VERSION}.tar.gz" \
+      -o /tmp/orca-source.tar.gz; \
+    mkdir -p /opt/orca-profile-catalog; \
+    python - <<'PY'
+import pathlib
+import tarfile
+
+target = pathlib.Path("/opt/orca-profile-catalog")
+with tarfile.open("/tmp/orca-source.tar.gz", "r:gz") as archive:
+    for member in archive:
+        path = pathlib.PurePosixPath(member.name)
+        if path.suffix != ".json":
+            continue
+        parts = path.parts
+        try:
+            profiles_index = parts.index("profiles", parts.index("resources") + 1)
+        except (ValueError, IndexError):
+            continue
+        relative = pathlib.PurePosixPath(*parts[profiles_index + 1:])
+        if not (relative.as_posix() == "BBL.json" or relative.as_posix().startswith("BBL/")):
+            continue
+        destination = target.joinpath(*relative.parts)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        source = archive.extractfile(member)
+        if source is not None:
+            destination.write_bytes(source.read())
+PY
 
 FROM orca-runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     QUILT_DATA_DIR=/data \
-    QUILT_ORCA_SLICER=/opt/orcaslicer/AppRun
+    QUILT_ORCA_SLICER=/opt/orcaslicer/AppRun \
+    QUILT_ORCA_PROFILE_CATALOG_DIR=/opt/orca-profile-catalog
 
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY --from=orca-build /opt/orcaslicer /opt/orcaslicer
+COPY --from=orca-build /opt/orca-profile-catalog /opt/orca-profile-catalog
 COPY quilt3d ./quilt3d
 
 RUN find /opt/orcaslicer -type d -exec chmod 755 {} + \
