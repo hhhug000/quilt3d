@@ -2,8 +2,10 @@
 
 import json
 import math
+import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 from dataclasses import dataclass
@@ -89,6 +91,18 @@ def _typed_preset_copy(path: Path, preset_type: str, destination: Path) -> Path:
     except OSError as e:
         raise SlicingError(f"Could not prepare Orca preset '{path.name}': {e}") from e
     return destination
+
+
+def _kill_group(process: subprocess.Popen, wait: bool = True) -> None:
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    if wait:
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
 
 
 def _orca_resource_profiles(executable: str) -> Path | None:
@@ -365,36 +379,44 @@ class OrcaSlicer:
                 source, output, prepared_profile, filament, settings, quantity, datadir
             )
             with tempfile.TemporaryFile() as logs:
+                def tail() -> str:
+                    logs.seek(0, 2)
+                    logs.seek(max(0, logs.tell() - 4000))
+                    return logs.read().decode("utf-8", "replace")
+
                 try:
-                    result = subprocess.run(
+                    # Own process group, so a timeout also stops the AppImage's child processes.
+                    process = subprocess.Popen(
                         command,
                         cwd=output.parent,
                         stdin=subprocess.DEVNULL,
                         stdout=logs,
                         stderr=subprocess.STDOUT,
-                        timeout=self.timeout,
-                        check=False,
+                        start_new_session=True,
                     )
-                except subprocess.TimeoutExpired as e:
-                    logs.seek(0, 2)
-                    logs.seek(max(0, logs.tell() - 4000))
-                    details = logs.read().decode("utf-8", "replace").strip()
-                    output.unlink(missing_ok=True)
-                    raise SlicingError(
-                        f"OrcaSlicer exceeded the {self.timeout}s time limit"
-                        + (f":\n{details}" if details else "")
-                    ) from e
                 except OSError as e:
                     output.unlink(missing_ok=True)
                     raise SlicerUnavailable(f"Could not start OrcaSlicer: {e}") from e
-                logs.seek(0, 2)
-                logs.seek(max(0, logs.tell() - 4000))
-                log_output = logs.read().decode("utf-8", "replace")
-        if result.returncode:
+                try:
+                    returncode = process.wait(timeout=self.timeout)
+                except BaseException as e:
+                    _kill_group(process)
+                    output.unlink(missing_ok=True)
+                    if isinstance(e, subprocess.TimeoutExpired):
+                        details = tail().strip()
+                        raise SlicingError(
+                            f"OrcaSlicer exceeded the {self.timeout}s time limit"
+                            + (f":\n{details}" if details else "")
+                        ) from e
+                    raise
+                # Reap any helper processes left behind by a wrapper script.
+                _kill_group(process, wait=False)
+                log_output = tail()
+        if returncode:
             output.unlink(missing_ok=True)
             details = log_output.strip()
             raise SlicingError(
-                f"OrcaSlicer exited with status {result.returncode}"
+                f"OrcaSlicer exited with status {returncode}"
                 + (f":\n{details}" if details else "")
             )
         if not output.is_file():

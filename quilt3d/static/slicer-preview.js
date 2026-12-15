@@ -113,6 +113,10 @@
     };
   }
 
+  function vertexKey(point) {
+    return `${Math.round(point[0] * 1000)},${Math.round(point[1] * 1000)},${Math.round(point[2] * 1000)}`;
+  }
+
   function smoothNormals(points) {
     const faceNormals = [];
     const adjacentFaces = new Map();
@@ -132,7 +136,7 @@
         area,
       });
       for (const point of [a, b, c]) {
-        const key = point.join(",");
+        const key = vertexKey(point);
         if (!adjacentFaces.has(key)) adjacentFaces.set(key, []);
         adjacentFaces.get(key).push(faceIndex);
       }
@@ -143,7 +147,7 @@
       const face = faceNormals[faceIndex];
       for (const point of points.slice(faceIndex * 3, faceIndex * 3 + 3)) {
         const sum = [0, 0, 0];
-        for (const adjacentIndex of adjacentFaces.get(point.join(","))) {
+        for (const adjacentIndex of adjacentFaces.get(vertexKey(point))) {
           const adjacent = faceNormals[adjacentIndex];
           const dot = face.direction[0] * adjacent.direction[0]
             + face.direction[1] * adjacent.direction[1]
@@ -225,7 +229,14 @@
     context.drawImage(meshCanvas, 0, 0, canvasWidth, canvasHeight);
   }
 
+  let drawQueued = false;
   function draw() {
+    if (drawQueued) return;
+    drawQueued = true;
+    requestAnimationFrame(() => { drawQueued = false; render(); });
+  }
+
+  function render() {
     context.clearRect(0, 0, canvasWidth, canvasHeight);
     if (!geometry || !canvasWidth || !canvasHeight) {
       empty.hidden = false;

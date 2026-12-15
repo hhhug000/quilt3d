@@ -166,3 +166,25 @@ class OrcaCatalogTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SlugCollisionTest(unittest.TestCase):
+    def test_plus_variants_get_distinct_files(self):
+        from quilt3d.orca_catalog import OfficialFilament, OfficialPrinter, official_profile_files
+        printer = OfficialPrinter(
+            name="Bambu Lab A1 mini 0.4 nozzle", model="Bambu Lab A1 mini", variant="0.4",
+            default_process="p", default_filament="Bambu PLA Silk @BBL A1M",
+            machine_preset={"type": "machine", "name": "m"},
+            process_preset={"type": "process", "name": "p", "compatible_printers": ["x"]},
+            filaments=(
+                OfficialFilament("Bambu PLA Silk @BBL A1M", "Bambu PLA Silk",
+                                 {"type": "filament", "name": "a", "compatible_printers": ["x"]}),
+                OfficialFilament("Bambu PLA Silk+ @BBL A1M", "Bambu PLA Silk+",
+                                 {"type": "filament", "name": "b"}),
+            ),
+        )
+        manifest, files = official_profile_files(printer, "N1")
+        paths = manifest["filaments"]
+        self.assertNotEqual(paths["Bambu PLA Silk"], paths["Bambu PLA Silk+"])
+        self.assertEqual(len(files), 4)
+        self.assertEqual(json.loads(files[paths["Bambu PLA Silk"]])["compatible_printers"], [])

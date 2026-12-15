@@ -151,7 +151,7 @@
       <div class="orientation-axis">
         <label for="rotation-{{ axis }}">{{ axis|upper }}</label>
         <button type="button" data-rotate-axis="{{ axis }}" data-rotate-step="-90" aria-label="Rotate {{ axis|upper }} -90 degrees">−90°</button>
-        <input id="rotation-{{ axis }}" data-setting="rotation_{{ axis }}" type="number" min="-360" max="360" step="1" value="0">
+        <input id="rotation-{{ axis }}" form="upload" data-setting="rotation_{{ axis }}" type="number" min="-360" max="360" step="1" value="0">
         <button type="button" data-rotate-axis="{{ axis }}" data-rotate-step="90" aria-label="Rotate {{ axis|upper }} 90 degrees">+90°</button>
       </div>
       {% endfor %}

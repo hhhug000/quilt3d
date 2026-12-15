@@ -389,6 +389,33 @@ def update_slice_task(task_id: str, conn=None, **fields):
         execute(f"UPDATE slice_tasks SET {cols} WHERE id=?", (*fields.values(), task_id))
 
 
+def count_active_slice_tasks(user_id: int | None) -> int:
+    """Pending/processing tasks for one account, or for all anonymous submitters."""
+    if user_id is None:
+        row = one("SELECT COUNT(*) AS n FROM slice_tasks WHERE user_id IS NULL "
+                  "AND status IN ('pending','processing')")
+    else:
+        row = one("SELECT COUNT(*) AS n FROM slice_tasks WHERE user_id=? "
+                  "AND status IN ('pending','processing')", (user_id,))
+    return row["n"] if row else 0
+
+
+def count_all_active_slice_tasks() -> int:
+    row = one("SELECT COUNT(*) AS n FROM slice_tasks WHERE status IN ('pending','processing')")
+    return row["n"] if row else 0
+
+
+def prune_slice_tasks(older_than: float) -> list[dict]:
+    """Delete finished task rows last touched before `older_than`; return them for file cleanup."""
+    with tx() as c:
+        rows = [dict(r) for r in c.execute(
+            "SELECT id, download_gcode FROM slice_tasks "
+            "WHERE status IN ('completed','failed') AND updated_at < ?", (older_than,))]
+        c.execute("DELETE FROM slice_tasks WHERE status IN ('completed','failed') "
+                  "AND updated_at < ?", (older_than,))
+    return rows
+
+
 def recover_slice_tasks():
     with tx() as c:
         interrupted = [dict(row) for row in c.execute(

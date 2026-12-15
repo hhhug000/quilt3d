@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 import tempfile
+import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -16,7 +17,6 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from itsdangerous import BadData, URLSafeTimedSerializer
-from starlette.background import BackgroundTask
 from starlette.middleware.sessions import SessionMiddleware
 
 from . import auth, db, limits, model_preview, notify, slice_tasks, threemf
@@ -200,6 +200,12 @@ def _orca_bed_shape(profile) -> list[list[float]]:
     return points
 
 
+_preview_slots = threading.BoundedSemaphore(2)
+MAX_ACTIVE_SLICES_PER_USER = 3
+MAX_ACTIVE_SLICES_ANONYMOUS = 5
+MAX_ACTIVE_SLICES_TOTAL = 50
+
+
 @app.post("/api/model-preview")
 def api_model_preview(
     request: Request,
@@ -211,9 +217,23 @@ def api_model_preview(
     suffix = Path(name).suffix.lower()
     if suffix not in (".stl", ".3mf"):
         raise HTTPException(400, "Preview an STL or 3MF model")
-    options = {option["id"]: option for option in _orca_profile_options(request)}
+    try:
+        options = {option["id"]: option for option in _orca_profile_options(request)}
+    except SlicerUnavailable as e:
+        raise HTTPException(503, str(e)) from e
+    except SlicingError as e:
+        raise HTTPException(400, str(e)) from e
     if profile_id not in options:
         raise HTTPException(400, "Choose an Orca profile compatible with an enabled printer")
+    if not _preview_slots.acquire(blocking=False):
+        raise HTTPException(429, "Too many previews are being generated. Try again in a moment.")
+    try:
+        return _build_preview(file, suffix, options[profile_id]["bed"])
+    finally:
+        _preview_slots.release()
+
+
+def _build_preview(file: UploadFile, suffix: str, bed: list) -> dict:
     max_preview_bytes = min(MAX_UPLOAD_MB * 1024 * 1024, 128 * 1024 * 1024)
     preview_path = None
     try:
@@ -236,7 +256,7 @@ def api_model_preview(
     finally:
         if preview_path:
             preview_path.unlink(missing_ok=True)
-    return {**mesh, "bed": options[profile_id]["bed"]}
+    return {**mesh, "bed": bed}
 
 
 @app.get("/api/state")
@@ -401,11 +421,16 @@ def _orca_profile_options(request: Request) -> list[dict]:
     for profile in slicer.profiles().values():
         if not any(compatible(profile.printer_model_id, p["model"]) for p in printers):
             continue
+        try:
+            bed = _orca_bed_shape(profile)
+        except ProfileError as e:
+            log.warning("Skipping Orca profile %s: %s", profile.id, e)
+            continue
         options.append({
             "id": profile.id,
             "model": MODELS.get(profile.printer_model_id, profile.printer_model_id),
             "filaments": sorted(profile.filaments),
-            "bed": _orca_bed_shape(profile),
+            "bed": bed,
         })
     return options
 
@@ -505,6 +530,12 @@ def api_create_slice_job(
     if not isinstance(setting_values, dict):
         raise HTTPException(400, "Slice settings must be an object")
 
+    if not is_admin(request):
+        user_cap = MAX_ACTIVE_SLICES_PER_USER if user else MAX_ACTIVE_SLICES_ANONYMOUS
+        if (db.count_active_slice_tasks(user["id"] if user else None) >= user_cap
+                or db.count_all_active_slice_tasks() >= MAX_ACTIVE_SLICES_TOTAL):
+            raise HTTPException(429, "Too many models are already waiting to be sliced. Try again shortly.")
+
     slicer = OrcaSlicer()
     try:
         profiles = slicer.profiles()
@@ -571,7 +602,7 @@ def api_get_slice_job(request: Request, task_id: str):
     user = current_user(request)
     token = request.headers.get("X-Job-Token", "")
     if not (is_admin(request) or (user and user["id"] == task["user_id"])
-            or (token and hmac.compare_digest(token, task["token"]))):
+            or _token_matches(token, task["token"])):
         raise HTTPException(403, "Only the person who submitted this slice can view it")
     result = {
         "status": task["status"],
@@ -608,16 +639,19 @@ def api_download_slice_job(request: Request, task_id: str):
         media_type="application/octet-stream",
         filename=filename,
         headers={"Cache-Control": "no-store"},
-        background=BackgroundTask(path.unlink, missing_ok=True),
     )
+
+
+def _token_matches(supplied: str, expected: str) -> bool:
+    return bool(supplied and expected) and hmac.compare_digest(
+        supplied.encode("utf-8"), expected.encode("utf-8"))
 
 
 def _own_job(request: Request, jid: int, token: str, statuses=("queued", "draft")) -> dict:
     job = db.get_job(jid)
     if not job:
         raise HTTPException(404, "No such job")
-    if not is_admin(request) and not (token and job["edit_token"]
-                                      and hmac.compare_digest(token, job["edit_token"])):
+    if not is_admin(request) and not _token_matches(token, job["edit_token"] or ""):
         raise HTTPException(403, "Only the person who added this job (or an admin) can change it")
     if job["status"] not in statuses:
         raise HTTPException(409, "This job has already been sent to a printer"
@@ -691,8 +725,7 @@ def api_cancel(request: Request, jid: int, body: dict = Body(default={})):
     # to cancel someone else's print when "users can cancel only their own prints" is on.
     owns_job = bool(
         (user and job["user_id"] == user["id"])
-        or (not job["user_id"] and token and job["edit_token"]
-            and hmac.compare_digest(token, job["edit_token"]))
+        or (not job["user_id"] and _token_matches(token, job["edit_token"] or ""))
     )
     allow_cancel_any = bool(user and db.get_setting("users_cancel_own_only", "1") != "1")
     if not is_admin(request) and not owns_job and not allow_cancel_any:

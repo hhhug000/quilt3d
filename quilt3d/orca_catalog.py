@@ -230,13 +230,17 @@ def load_official_printers(directory: Path = ORCA_PROFILE_CATALOG_DIR) -> tuple[
     return tuple(sorted(printers, key=lambda printer: printer.name.casefold()))
 
 
+def _slug(value: str) -> str:
+    value = value.casefold().replace("+", " plus ")
+    return re.sub(r"[^a-z0-9]+", "-", value).strip("-")
+
+
 def official_profile_id(printer: OfficialPrinter) -> str:
-    slug = re.sub(r"[^a-z0-9]+", "-", printer.name.casefold()).strip("-")
-    return f"orca-official-{slug}"
+    return f"orca-official-{_slug(printer.name)}"
 
 
 def official_profile_files(printer: OfficialPrinter, printer_model_id: str) -> tuple[dict, dict[str, bytes]]:
-    slug = re.sub(r"[^a-z0-9]+", "-", printer.name.casefold()).strip("-")
+    slug = _slug(printer.name)
     profile_id = official_profile_id(printer)
     directory = Path("official") / slug
     machine_path = directory / "machine.json"
@@ -247,6 +251,10 @@ def official_profile_files(printer: OfficialPrinter, printer_model_id: str) -> t
         result["from"] = "User"
         result["inherits"] = ""
         result["name"] = f"{preset.get('name', 'Orca preset')} — Quilt"
+        # The copy is renamed, so system compatibility lists would no longer match it.
+        if result.get("type") in ("process", "filament"):
+            result["compatible_printers"] = []
+            result["compatible_printers_condition"] = ""
         return result
 
     files = {
@@ -254,8 +262,12 @@ def official_profile_files(printer: OfficialPrinter, printer_model_id: str) -> t
         process_path.as_posix(): as_user_preset(printer.process_preset),
     }
     for filament in printer.filaments:
-        material_slug = re.sub(r"[^a-z0-9]+", "-", filament.name.casefold()).strip("-")
+        material_slug = _slug(filament.name)
         relative_path = directory / "filaments" / f"{material_slug}.json"
+        suffix = 2
+        while relative_path.as_posix() in files:
+            relative_path = directory / "filaments" / f"{material_slug}-{suffix}.json"
+            suffix += 1
         filament_paths[filament.display_name] = relative_path.as_posix()
         files[relative_path.as_posix()] = as_user_preset(filament.preset)
 

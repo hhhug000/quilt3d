@@ -1,13 +1,31 @@
+import contextlib
 import json
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from quilt3d.slicer import OrcaSlicer, ProfileError, SlicingError
 
+
+
+@contextlib.contextmanager
+def patch_run(side_effect=None):
+    """Stand in for the Popen-based Orca launch; yields a mock recording (command, **kwargs)."""
+    run = MagicMock(side_effect=side_effect)
+
+    def popen(command, **kwargs):
+        result = run(command, **kwargs)
+        process = MagicMock()
+        process.pid = 0
+        process.wait.return_value = getattr(result, "returncode", 0)
+        return process
+
+    with patch("quilt3d.slicer.subprocess.Popen", side_effect=popen), \
+            patch("quilt3d.slicer._kill_group"):
+        yield run
 
 class OrcaSlicerTests(unittest.TestCase):
     def setUp(self):
@@ -64,7 +82,7 @@ class OrcaSlicerTests(unittest.TestCase):
             output.write_bytes(b"sliced")
             return subprocess.CompletedProcess(command, 0)
 
-        with patch("quilt3d.slicer.subprocess.run", side_effect=fake_run) as run:
+        with patch_run(fake_run) as run:
             result = self.slicer.slice(
                 self.source, output, "p1s-pla", "PLA",
                 {"layer_height": 0.2, "enable_support": True},
@@ -108,7 +126,7 @@ class OrcaSlicerTests(unittest.TestCase):
             output.write_bytes(b"sliced")
             return subprocess.CompletedProcess(command, 0)
 
-        with patch("quilt3d.slicer.subprocess.run", side_effect=fake_run):
+        with patch_run(fake_run):
             self.slicer.slice(self.source, output, "p1s-pla", "PLA")
 
         self.assertEqual(json.loads((self.root / "machine.json").read_text()), machine)
@@ -133,7 +151,7 @@ class OrcaSlicerTests(unittest.TestCase):
             output.write_bytes(b"sliced")
             return subprocess.CompletedProcess(command, 0)
 
-        with patch("quilt3d.slicer.subprocess.run", side_effect=fake_run):
+        with patch_run(fake_run):
             self.slicer.slice(self.source, output, "p1s-pla", "PLA")
 
         self.assertEqual(json.loads((self.root / "machine.json").read_text()), machine)
@@ -142,7 +160,7 @@ class OrcaSlicerTests(unittest.TestCase):
         (self.root / "process.json").write_text('{"type":"machine"}', encoding="utf-8")
         output = self.root / "output.3mf"
 
-        with patch("quilt3d.slicer.subprocess.run") as run:
+        with patch_run() as run:
             with self.assertRaisesRegex(ProfileError, "expected 'process'"):
                 self.slicer.slice(self.source, output, "p1s-pla", "PLA")
 
@@ -241,10 +259,24 @@ class OrcaSlicerTests(unittest.TestCase):
             output.write_bytes(b"partial")
             return subprocess.CompletedProcess(command, 1)
 
-        with patch("quilt3d.slicer.subprocess.run", side_effect=fake_run):
+        with patch_run(fake_run):
             with self.assertRaisesRegex(SlicingError, "status 1"):
                 self.slicer.slice(self.source, output, "p1s-pla", "PLA")
         self.assertFalse(output.exists())
+
+    def test_timeout_kills_whole_process_group(self):
+        script = self.root / "fake-orca.sh"
+        script.write_text("#!/bin/sh\nsleep 30 &\necho $! > child.pid\nwait\n")
+        script.chmod(0o755)
+        slicer = OrcaSlicer(str(script), self.root, timeout=1)
+        output = self.root / "timeout.3mf"
+        with self.assertRaisesRegex(SlicingError, "time limit"):
+            slicer.slice(self.source, output, "p1s-pla", "PLA")
+        import os, time
+        pid = int((self.root / "child.pid").read_text())
+        time.sleep(0.2)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
 
 
 if __name__ == "__main__":

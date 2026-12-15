@@ -3,6 +3,7 @@
 import json
 import logging
 import threading
+import time
 import uuid
 from pathlib import Path
 from typing import Callable
@@ -12,6 +13,9 @@ from .config import UPLOAD_DIR
 from .slicer import OrcaSlicer
 
 log = logging.getLogger(__name__)
+
+RETENTION_SECONDS = 24 * 3600
+_PRUNE_INTERVAL = 600
 
 _stop = threading.Event()
 _wake = threading.Event()
@@ -45,8 +49,21 @@ def wake():
     _wake.set()
 
 
+def _prune():
+    try:
+        for task in db.prune_slice_tasks(time.time() - RETENTION_SECONDS):
+            if task["download_gcode"]:
+                (UPLOAD_DIR / f"{task['id']}.gcode.3mf").unlink(missing_ok=True)
+    except Exception:
+        log.exception("Could not prune old slice tasks")
+
+
 def _run():
+    last_prune = 0.0
     while not _stop.is_set():
+        if time.monotonic() - last_prune > _PRUNE_INTERVAL:
+            last_prune = time.monotonic()
+            _prune()
         task = db.claim_slice_task()
         if not task:
             _wake.wait(1)
@@ -76,6 +93,7 @@ def _process(task: dict):
         latest = db.get_slice_task(task["id"])
         if not latest or latest["status"] != "completed":
             output.unlink(missing_ok=True)
-            db.update_slice_task(task["id"], status="failed", error=str(e)[:2000])
+            message = getattr(e, "detail", None) or str(e)
+            db.update_slice_task(task["id"], status="failed", error=str(message)[:2000])
     finally:
         source.unlink(missing_ok=True)

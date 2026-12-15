@@ -822,7 +822,7 @@ if (form) {
     if (slicing) {
       data.set("download_gcode", shouldDownload ? "1" : "0");
       const settings = {};
-      for (const input of form.querySelectorAll("[data-setting]")) {
+      for (const input of document.querySelectorAll("[data-setting]")) {
         if (input.dataset.setting === "enable_support") {
           if (input.value !== "") settings[input.dataset.setting] = input.value === "1";
         } else if (input.value !== "") {
