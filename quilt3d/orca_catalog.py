@@ -28,6 +28,11 @@ class OfficialPrinter:
     filaments: tuple[OfficialFilament, ...]
 
 
+_PRESET_IDENTITY_KEYS = {
+    "name", "type", "inherits", "include", "instantiation", "from", "setting_id",
+}
+
+
 def _read_preset(root: Path, bundle: str, entry: dict) -> dict:
     sub_path = entry.get("sub_path")
     if not isinstance(sub_path, str) or not sub_path:
@@ -62,12 +67,28 @@ def _resolve_preset(
     inherited = preset.get("inherits", "")
     if inherited and not isinstance(inherited, str):
         raise ValueError(f"Orca preset '{name}' has an invalid inherits value")
+    included = preset.get("include", [])
+    if isinstance(included, str):
+        included = [included]
+    if not isinstance(included, list) or not all(isinstance(item, str) for item in included):
+        raise ValueError(f"Orca preset '{name}' has an invalid include value")
     resolved = {}
     if inherited:
         resolved.update(_resolve_preset(
             root, entries, inherited, cache, (*parents, name)
         ))
+    # Orca 2.5 keeps start/end/layer-change G-code in separate "template" presets that a
+    # printer preset pulls in with "include"; without them the generic fallback G-code is used.
+    for include_name in included:
+        resolved.update({
+            key: value
+            for key, value in _resolve_preset(
+                root, entries, include_name, cache, (*parents, name)
+            ).items()
+            if key not in _PRESET_IDENTITY_KEYS
+        })
     resolved.update(preset)
+    resolved.pop("include", None)
     cache[name] = resolved
     return resolved
 

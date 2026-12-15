@@ -23,6 +23,13 @@ class OrcaCatalogTests(unittest.TestCase):
             "printer_variant": "0.4",
             "default_print_profile": "0.20mm Standard @BBL A1M",
             "default_filament_profile": "Bambu PLA Basic @BBL A1M",
+            "include": ["A1 start template"],
+        }), encoding="utf-8")
+        (bundle / "machine" / "start.json").write_text(json.dumps({
+            "type": "machine",
+            "name": "A1 start template",
+            "instantiation": "false",
+            "machine_start_gcode": "M1002 real bambu start",
         }), encoding="utf-8")
         (bundle / "machine" / "common.json").write_text(json.dumps({
             "type": "machine",
@@ -64,6 +71,7 @@ class OrcaCatalogTests(unittest.TestCase):
                 {"name": "Bambu Lab A1 mini 0.4 nozzle", "sub_path": "machine/a1.json"},
                 {"name": "Bambu Lab A1 mini template", "sub_path": "machine/template.json"},
                 {"name": "fdm_machine_common", "sub_path": "machine/common.json"},
+                {"name": "A1 start template", "sub_path": "machine/start.json"},
             ],
             "process_list": [
                 {"name": "0.20mm Standard @BBL A1M", "sub_path": "process/standard.json"},
@@ -110,6 +118,8 @@ class OrcaCatalogTests(unittest.TestCase):
         self.assertEqual(machine["inherits"], "")
         self.assertEqual(machine["from"], "User")
         self.assertEqual(machine["machine_parent_setting"], "preserved")
+        self.assertEqual(machine["machine_start_gcode"], "M1002 real bambu start")
+        self.assertNotIn("include", machine)
         self.assertEqual(process["process_parent_setting"], "preserved")
         self.assertEqual(filament["filament_parent_setting"], "preserved")
         self.assertEqual(len(manifest_profile["filaments"]), 2)
